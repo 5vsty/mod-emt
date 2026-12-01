@@ -17,6 +17,7 @@ using FSDEV.MOD.Emt.Emt_Server.Notifications;
 using FSDEV.MOD.Emt.Emt_Server.Security;
 using FSDEV.MOD.Emt.Emt_Server.Storage;
 using FSDEV.MOD.Emt.Emt_Server.Tables;
+using FSDEV.MOD.Emt.Emt_Server.Tickets;
 using Newtonsoft.Json.Linq;
 using System.Collections.Concurrent;
 using Constants = FSDEV.MOD.Emt.Emt.Constants;
@@ -240,6 +241,13 @@ public class EmtServer
                 }
             }, CancellationToken.None);
             Logging.Log(LogLevel.Info, $"{LOG_PREFIX} Notifications are enabled for facility {Config.NotificationsFacilityId}");
+        }
+
+        if (Config.TicketingEnabled)
+        {
+            // the status and the assignee of an error follow its ticket; without the ticketing module nothing happens (docs/TICKETING-INTEGRATION-PLAN.md, E1/E2)
+            new TicketWatcher(new IlpTicketSource(ilp), errors.ApplyTicket, StoppingToken).Start(ilp);
+            Logging.Log(LogLevel.Info, $"{LOG_PREFIX} The errors follow the tickets of the ticketing module");
         }
 
         Retention = new RetentionJob(store, index, settings, clock, error =>

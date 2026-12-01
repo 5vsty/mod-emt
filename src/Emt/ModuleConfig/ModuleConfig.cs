@@ -33,14 +33,18 @@ public class ModuleConfig
     /// <summary>The facility the notifications of EMT belong to; the notifications table of the Notifications module shows only notifications of a known facility.</summary>
     public Guid NotificationsFacilityId { get; private init; }
 
+    /// <summary>When true EMT follows the tickets of the ticketing module that point to its errors. Default true; EMT works unchanged when the module is not installed.</summary>
+    public bool TicketingEnabled { get; private init; }
+
     /// <summary>
     /// The merged config that is sent to the frontend with LoadModule. It contains only values the frontend may see.
     /// </summary>
     public JObject JsonRepresentation { get; private init; }
 
     private ModuleConfig(Guid moduleId, bool moduleActive, string moduleVersion, string moduleInstanceName, string translationsPath, int cleanupIntervalHours,
-        bool locationEnabled, int locationFdfVersion, string locationProjectPath, List<string> selectableAreaTypes, string errorNumberPrefix, int errorNumberMinDigits, int liveUpdateDebounceMs, bool notificationsEnabled, Guid notificationsFacilityId, JObject mergedConfig)
+        bool locationEnabled, int locationFdfVersion, string locationProjectPath, List<string> selectableAreaTypes, string errorNumberPrefix, int errorNumberMinDigits, int liveUpdateDebounceMs, bool notificationsEnabled, Guid notificationsFacilityId, bool ticketingEnabled, JObject mergedConfig)
     {
+        TicketingEnabled = ticketingEnabled;
         NotificationsEnabled = notificationsEnabled;
         NotificationsFacilityId = notificationsFacilityId;
         LocationEnabled = locationEnabled;
@@ -198,7 +202,10 @@ public class ModuleConfig
             }
         }
 
-        moduleConfig = new ModuleConfig(moduleId, moduleActive, moduleVersion!, instanceName!, translationsPath!, cleanupIntervalHours, locationEnabled, fdfVersion, projectPath!, areaTypes!, prefix!, minDigits, debounceMs, notificationsEnabled, facilityId, jsonConfig);
+        // optional section: missing or not a boolean = enabled
+        var ticketingEnabled = !jsonConfig.TryGetValue(Constants.Ilp.ModuleConfig.TICKETING, out var ticketingToken) || ticketingToken is not JObject ticketing || !ticketing.TryGetValue(Constants.Ilp.ModuleConfig.TICKETING_ENABLED, out var ticketingEnabledToken) || ticketingEnabledToken.Type != JTokenType.Boolean || ticketingEnabledToken.Value<bool>();
+
+        moduleConfig = new ModuleConfig(moduleId, moduleActive, moduleVersion!, instanceName!, translationsPath!, cleanupIntervalHours, locationEnabled, fdfVersion, projectPath!, areaTypes!, prefix!, minDigits, debounceMs, notificationsEnabled, facilityId, ticketingEnabled, jsonConfig);
         return true;
     }
 

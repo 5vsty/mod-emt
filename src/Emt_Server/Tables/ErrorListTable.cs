@@ -28,6 +28,9 @@ public class ErrorListTable : IErrorObserver
     public const string REPORTER_NAME = "ReporterName";
     public const string ASSIGNEE_NAME = "AssigneeName";
 
+    /// <summary>The number of the ticket of the ticketing module that handles the error.</summary>
+    public const string TICKET_NUMBER = "TicketNumber";
+
     /// <summary>The newest remark of the handling side (note, text of resolve/reject); the report page shows it to the reporter as "Anmerkung".</summary>
     public const string NOTE = "Note";
     public const string NO_VALUE = "-";
@@ -46,6 +49,7 @@ public class ErrorListTable : IErrorObserver
         new(true, STATUS),
         new(true, REPORTER_NAME),
         new(true, ASSIGNEE_NAME),
+        new(true, TICKET_NUMBER),
         new(true, NOTE),
     ];
 
@@ -61,6 +65,7 @@ public class ErrorListTable : IErrorObserver
         [STATUS] = error.Status.ToWire(),
         [REPORTER_NAME] = Text(error.ReporterName),
         [ASSIGNEE_NAME] = Text(error.AssigneeName),
+        [TICKET_NUMBER] = Text(error.TicketNumber),
         [NOTE] = Text(error.GetLatestNote()),
     };
 

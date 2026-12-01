@@ -21,6 +21,9 @@
     "Enabled": false,
     "FacilityId": ""
   },
+  "Ticketing": {
+    "Enabled": true
+  },
   "StatusColors": {
     "NEW": "success",
     "ACKNOWLEDGED": "warning",

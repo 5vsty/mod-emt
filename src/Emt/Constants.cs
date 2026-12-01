@@ -34,6 +34,9 @@ public static class Constants
             public const string NOTIFICATIONS = "Notifications";
             public const string NOTIFICATIONS_ENABLED = "Enabled";
             public const string NOTIFICATIONS_FACILITY_ID = "FacilityId";
+
+            public const string TICKETING = "Ticketing";
+            public const string TICKETING_ENABLED = "Enabled";
         }
 
         public static class Paths
@@ -46,6 +49,9 @@ public static class Constants
             public const string SEQUENCE = "Emt/Sequence";
             public const string ERROR_NUMBER = "Emt/Sequence/ErrorNumber";
             public const string ERRORS = "Emt/Errors";
+
+            /// <summary>The tickets of the ticketing module (HORIZON ticketing, one dictionary state per ticket); EMT only reads them.</summary>
+            public const string TICKETS = "MOD/Ticketing/Tickets";
         }
     }
 

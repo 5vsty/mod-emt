@@ -42,6 +42,9 @@ internal static class ErrorRecordIlpMapper
         public const string REPORTER_DISMISSED_AT = "ReporterDismissedAt";
         public const string NOTIFICATION_ID = "NotificationId";
         public const string NOTIFICATION_STATE = "NotificationState";
+        public const string TICKET_GUID = "TicketGuid";
+        public const string TICKET_NUMBER = "TicketNumber";
+        public const string TICKET_STATUS = "TicketStatus";
         public const string VERSION = "Version";
         public const string EVENTS = "Events";
     }
@@ -93,6 +96,9 @@ internal static class ErrorRecordIlpMapper
         SetIfChanged(state, Keys.REPORTER_DISMISSED_AT, new LongState(record.ReporterDismissedAt));
         SetIfChanged(state, Keys.NOTIFICATION_ID, new StringState(record.NotificationId));
         SetIfChanged(state, Keys.NOTIFICATION_STATE, new StringState(record.NotificationState));
+        SetIfChanged(state, Keys.TICKET_GUID, new StringState(record.TicketGuid?.ToString() ?? string.Empty));
+        SetIfChanged(state, Keys.TICKET_NUMBER, new StringState(record.TicketNumber));
+        SetIfChanged(state, Keys.TICKET_STATUS, new StringState(record.TicketStatus));
         SetIfChanged(state, Keys.VERSION, new IntState(record.Version));
         SetIfChanged(state, Keys.EVENTS, new StringState(ErrorRecord.SerializeEvents(record.Events)));
     }
@@ -144,6 +150,12 @@ internal static class ErrorRecordIlpMapper
         {
             reporterDismissedAt = 0;
         }
+
+        // errors saved before the ticketing link existed have no ticket
+        _ = dict.TryGetString(Keys.TICKET_GUID, out var ticketGuidText, logErrors: false);
+        _ = dict.TryGetString(Keys.TICKET_NUMBER, out var ticketNumber, logErrors: false);
+        _ = dict.TryGetString(Keys.TICKET_STATUS, out var ticketStatus, logErrors: false);
+        Guid? ticketGuid = Guid.TryParse(ticketGuidText, out var parsedTicketGuid) && parsedTicketGuid != Guid.Empty ? parsedTicketGuid : null;
 
         allPresent &= dict.TryGetString(Keys.NOTIFICATION_ID, out var notificationId);
         allPresent &= dict.TryGetString(Keys.NOTIFICATION_STATE, out var notificationState);
@@ -211,6 +223,9 @@ internal static class ErrorRecordIlpMapper
             ReporterDismissedAt = reporterDismissedAt,
             NotificationId = notificationId,
             NotificationState = notificationState,
+            TicketGuid = ticketGuid,
+            TicketNumber = ticketNumber ?? string.Empty,
+            TicketStatus = ticketStatus ?? string.Empty,
             Version = version,
             Events = events,
         };
