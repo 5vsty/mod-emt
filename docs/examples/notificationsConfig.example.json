@@ -7,7 +7,7 @@
     "AllFacilitiesGroupId": "",
     "TranslationsPath": "<folder with the translations of the notification types, forward slashes, must contain the EMT_NOTIF_* keys of VIS/emt/src/translation/languages>",
     "ActiveNotifications": {
-      "Columns": ["SEVERITY_LEVEL", "START_DATE", "MESSAGE"],
+      "Columns": ["START_DATE", "MESSAGE"],
       "RowClickButton": "OPEN"
     }
   }

@@ -191,6 +191,9 @@ public class LifecycleTests
 
         var asManager = ErrorLifecycle.GetAllowedActions(ErrorStatus.Acknowledged, isManager: true, isReporter: false);
         CollectionAssert.AreEquivalent(new[] { ErrorAction.StartProgress, ErrorAction.Resolve, ErrorAction.Reject }, asManager);
+
+        var newAsManager = ErrorLifecycle.GetAllowedActions(ErrorStatus.New, isManager: true, isReporter: false);
+        CollectionAssert.Contains(newAsManager, ErrorAction.Cancel, "a manager may cancel a new report as well");
     }
 
     [TestMethod]

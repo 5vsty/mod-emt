@@ -25,13 +25,17 @@
       "FacilityId": ""
     },
     "StatusColors": {
-      "NEW": "error",
+      "NEW": "success",
       "ACKNOWLEDGED": "warning",
       "IN_PROGRESS": "info",
-      "RESOLVED": "success",
-      "CLOSED": "success",
+      "RESOLVED": "neutral",
+      "CLOSED": "neutral",
       "REJECTED": "neutral",
       "CANCELLED": "neutral"
+    },
+    "ReportPage": {
+      "TileFields": ["Status", "Title"],
+      "ColoredTiles": ["NEW", "ACKNOWLEDGED", "IN_PROGRESS"]
     }
   }
 }

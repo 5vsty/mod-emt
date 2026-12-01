@@ -27,6 +27,9 @@ public class ErrorListTable : IErrorObserver
     public const string STATUS = "Status";
     public const string REPORTER_NAME = "ReporterName";
     public const string ASSIGNEE_NAME = "AssigneeName";
+
+    /// <summary>The newest remark of the handling side (note, text of resolve/reject); the report page shows it to the reporter as "Anmerkung".</summary>
+    public const string NOTE = "Note";
     public const string NO_VALUE = "-";
 
     private ManualDictTable? Table;
@@ -43,6 +46,7 @@ public class ErrorListTable : IErrorObserver
         new(true, STATUS),
         new(true, REPORTER_NAME),
         new(true, ASSIGNEE_NAME),
+        new(true, NOTE),
     ];
 
     public static Dictionary<string, object> ToRow(ErrorRecord error) => new()
@@ -57,6 +61,7 @@ public class ErrorListTable : IErrorObserver
         [STATUS] = error.Status.ToWire(),
         [REPORTER_NAME] = Text(error.ReporterName),
         [ASSIGNEE_NAME] = Text(error.AssigneeName),
+        [NOTE] = Text(error.GetLatestNote()),
     };
 
     /// <summary>Every column has a filter that offers the values of the rows: a value that is not set is a dash, so the filter does not offer an empty entry.</summary>

@@ -62,6 +62,12 @@ public class ErrorRecord
     /// <summary>0 as long as the error is not in a final status.</summary>
     public long FinalizedAt { get; set; }
 
+    /// <summary>
+    /// 0 = the reporter sees the error in the own lists. Set when the reporter dismisses all own errors ("Alle Meldungen quittieren"): the error
+    /// only disappears from the reporter's page, its status and its handling do not change and managers and technicians still see it.
+    /// </summary>
+    public long ReporterDismissedAt { get; set; }
+
     /// <summary>The notification of the error in the Notifications module (FR-24) and its state: None, Active, Archived or Failed.</summary>
     public string NotificationId { get; set; } = string.Empty;
     public string NotificationState { get; set; } = NOTIFICATION_NONE;
@@ -102,6 +108,16 @@ public class ErrorRecord
             Text = text,
         });
     }
+
+    /// <summary>
+    /// The newest remark of the handling side that the reporter may read: a note, or the text of a status action (resolve, reject, ...).
+    /// What the reporter wrote himself (the text of a cancel) is no remark. Empty if there is none.
+    /// </summary>
+    public string GetLatestNote() => Events
+        .Where(e => !string.IsNullOrWhiteSpace(e.Text) && (e.EventType == ErrorEventTypes.NOTE_ADDED || (e.EventType == ErrorEventTypes.STATUS_CHANGED && e.Action != ErrorAction.Cancel.ToWire())))
+        .OrderByDescending(e => e.Seq)
+        .Select(e => e.Text!.Trim())
+        .FirstOrDefault() ?? string.Empty;
 
     public static string SerializeEvents(IEnumerable<ErrorEvent> events) => new JArray(events.Select(e => e.ToJson())).ToString(Formatting.None);
 

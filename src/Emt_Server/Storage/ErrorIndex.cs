@@ -104,14 +104,14 @@ public class ErrorIndex
         }
     }
 
-    /// <summary>The errors reported by the user that are still relevant: not final, resolved, or final since at most <paramref name="recentDays"/> days (07 funcGetMyErrors).</summary>
+    /// <summary>The errors reported by the user that are still relevant and not dismissed by the user: not final, resolved, or final since at most <paramref name="recentDays"/> days (07 funcGetMyErrors).</summary>
     public List<ErrorRecord> GetOfReporter(Guid userId, long nowMs, int recentDays, int maxCount)
     {
         var cutoff = nowMs - (recentDays * 24L * 60 * 60 * 1000);
         lock (Lock)
         {
             return ErrorsById.Values
-                .Where(e => e.ReporterUserId == userId && (!ErrorLifecycle.IsFinal(e.Status) || e.FinalizedAt >= cutoff))
+                .Where(e => e.ReporterUserId == userId && e.ReporterDismissedAt == 0 && (!ErrorLifecycle.IsFinal(e.Status) || e.FinalizedAt >= cutoff))
                 .OrderByDescending(e => e.ReportedAt)
                 .Take(maxCount)
                 .Select(e => e.Clone())

@@ -21,6 +21,9 @@ public enum ErrorChangeType
     Created,
     Updated,
     Deleted,
+
+    /// <summary>The reporter dismissed the error: it is only gone from the reporter's lists. Nothing about the handling changed, nobody gets a notification.</summary>
+    ReporterDismissed,
 }
 
 /// <summary>

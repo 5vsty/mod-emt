@@ -216,6 +216,20 @@ public class ErrorServiceTests
     }
 
     [TestMethod]
+    public void UT_ERR_08_The_detail_shows_the_current_description_of_the_error_code()
+    {
+        var env = new TestEnvironment();
+        var error = env.Submit();
+        var code = env.Catalog.GetAll().Single(c => c.Code == "SCAN-01");
+
+        var saved = env.Admin.SaveCode(TestEnvironment.Fay, code.Id, code.Version, code.Code, code.Title, "Scanner reads nothing", code.Instructions, code.Group, code.DefaultSeverity.ToWire(), true);
+        Assert.IsTrue(saved.Successful);
+
+        Assert.AreEqual("Scanner reads nothing", env.Errors.GetDetail(TestEnvironment.Ben, error.Id).Value!.CodeDescription, "a change in the catalog shows on the errors reported before");
+        Assert.AreEqual("Scanner reads nothing", env.Errors.GetDetail(TestEnvironment.Anna, error.Id).Value!.CodeDescription, "the reporter sees it as well");
+    }
+
+    [TestMethod]
     public void UT_ERR_07_A_deactivated_code_keeps_showing_in_the_old_error_and_leaves_the_form()
     {
         var env = new TestEnvironment();

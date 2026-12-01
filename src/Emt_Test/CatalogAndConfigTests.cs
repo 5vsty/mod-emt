@@ -277,6 +277,30 @@ public class CatalogAndConfigTests
     }
 
     [TestMethod]
+    public void UT_CFG_03_The_report_page_tile_settings_come_to_the_frontend_and_a_site_can_replace_the_fields()
+    {
+        var withDefaults = new JObject { ["ModuleVersion"] = "1", ["ModuleInstanceName"] = "x" };
+        Assert.IsTrue(ModuleConfig.TryCreate(Guid.NewGuid(), withDefaults, DefaultConfig(), out var config));
+
+        var reportPage = (JObject)config.JsonRepresentation["ReportPage"]!;
+        CollectionAssert.AreEqual(new[] { "Status", "Title" }, reportPage["TileFields"]!.Values<string>().ToArray());
+        CollectionAssert.AreEqual(new[] { "NEW", "ACKNOWLEDGED", "IN_PROGRESS" }, reportPage["ColoredTiles"]!.Values<string>().ToArray(), "tiles are coloured while the error is open");
+        Assert.AreEqual("success", (string?)config.JsonRepresentation["StatusColors"]!["NEW"], "a new error is green on every screen");
+
+        var site = new JObject
+        {
+            ["ModuleVersion"] = "1",
+            ["ModuleInstanceName"] = "x",
+            ["ReportPage"] = new JObject { ["TileFields"] = new JArray("Title", "Code", "ReportedAt") },
+        };
+        Assert.IsTrue(ModuleConfig.TryCreate(Guid.NewGuid(), site, DefaultConfig(), out var changed));
+
+        var changedPage = (JObject)changed.JsonRepresentation["ReportPage"]!;
+        CollectionAssert.AreEqual(new[] { "Title", "Code", "ReportedAt" }, changedPage["TileFields"]!.Values<string>().ToArray(), "the list of the site replaces the default list");
+        Assert.AreEqual(3, changedPage["ColoredTiles"]!.Count(), "settings the site did not set keep their default");
+    }
+
+    [TestMethod]
     public void UT_CFG_02_The_status_colours_come_to_the_frontend_with_defaults_and_a_site_can_change_single_ones()
     {
         var ilpConfig = new JObject

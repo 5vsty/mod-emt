@@ -14,7 +14,8 @@ namespace FSDEV.MOD.Emt.Emt_Server.Errors;
 
 public record SubmitResult(ErrorRecord Error, bool Duplicate, bool NoManagersConfigured);
 
-public record ErrorDetailResult(ErrorRecord Error, List<ErrorAction> AllowedActions);
+/// <param name="CodeDescription">the description of the error code as it is now in the catalog (it explains the problem; a change in the catalog shows on every error of the code).</param>
+public record ErrorDetailResult(ErrorRecord Error, List<ErrorAction> AllowedActions, string CodeDescription = "");
 
 public record ReportFormData(List<ErrorCode> Codes, IReadOnlyList<LocationOption> Locations, bool NoActiveCodes, bool LocationEnabled = true);
 
@@ -232,6 +233,51 @@ public class ErrorService : INotificationStateStore
         return OperationResult<List<ErrorRecord>>.Ok(Index.GetOfReporter(userId, Clock.UtcNowMs, Constants.Limits.MY_ERRORS_RECENT_DAYS, Constants.Limits.MAX_MY_ERRORS));
     }
 
+    /// <summary>
+    /// "Alle Meldungen quittieren": the errors of the reporter that are done (resolved, or closed, rejected, cancelled) disappear from the
+    /// reporter's lists and tiles. Errors that are still being handled stay: the reporter cannot dismiss a problem nobody has fixed yet. Only the
+    /// reporter's view changes: status, handling, version and history stay as they are, managers and technicians still see the errors, and nobody
+    /// is notified. Returns how many errors were dismissed.
+    /// </summary>
+    public OperationResult<int> DismissMyErrors(Guid userId)
+    {
+        if (!Permissions.HasPermission(userId, Constants.Permissions.REPORT_ERRORS))
+        {
+            return OperationResult<int>.Fail(Reasons.FORBIDDEN);
+        }
+
+        var dismissed = 0;
+        var failed = false;
+        foreach (var shown in Index.GetOfReporter(userId, Clock.UtcNowMs, Constants.Limits.MY_ERRORS_RECENT_DAYS, Constants.Limits.MAX_MY_ERRORS).Where(e => IsDone(e.Status)))
+        {
+            lock (ErrorLocks.GetOrAdd(shown.Id, _ => new object()))
+            {
+                // read again under the lock: the error may have been deleted or dismissed meanwhile
+                if (!Index.TryGet(shown.Id, out var current) || current.ReporterDismissedAt != 0 || !IsDone(current.Status))
+                {
+                    continue;
+                }
+
+                var updated = current.Clone();
+                updated.ReporterDismissedAt = Clock.UtcNowMs;
+                if (!Store.TryUpdate(updated))
+                {
+                    failed = true;
+                    continue;
+                }
+
+                Index.Set(updated);
+                Notify(updated, ErrorChangeType.ReporterDismissed);
+                dismissed++;
+            }
+        }
+
+        return failed ? OperationResult<int>.Fail(Reasons.UNAVAILABLE) : OperationResult<int>.Ok(dismissed);
+    }
+
+    /// <summary>Nothing left to do for the reporter: the error is resolved or in a final status.</summary>
+    private static bool IsDone(ErrorStatus status) => status == ErrorStatus.Resolved || ErrorLifecycle.IsFinal(status);
+
     public OperationResult<ErrorDetailResult> GetDetail(Guid userId, Guid errorId)
     {
         var isManager = Permissions.HasPermission(userId, Constants.Permissions.MANAGE_ERRORS);
@@ -254,12 +300,18 @@ public class ErrorService : INotificationStateStore
         }
 
         var allowed = ErrorLifecycle.GetAllowedActions(error.Status, isManager, isReporter && isReportPermitted);
-        return OperationResult<ErrorDetailResult>.Ok(new ErrorDetailResult(error, allowed));
+        var codeDescription = Catalog.TryGet(error.ErrorCodeId, out var code) ? code.Description : string.Empty;
+        return OperationResult<ErrorDetailResult>.Ok(new ErrorDetailResult(error, allowed, codeDescription));
     }
 
+    /// <summary>
+    /// Cancels a report that nobody works on yet (status NEW), with a reason: the reporter cancels the own report, an error manager any report
+    /// (the status buttons of the manager are gone until the ticketing link, cancelling stays).
+    /// </summary>
     public OperationResult<ErrorRecord> Cancel(Guid userId, Guid errorId, int expectedVersion, string? text)
     {
-        if (!Permissions.HasPermission(userId, Constants.Permissions.REPORT_ERRORS))
+        var isManager = Permissions.HasPermission(userId, Constants.Permissions.MANAGE_ERRORS);
+        if (!isManager && !Permissions.HasPermission(userId, Constants.Permissions.REPORT_ERRORS))
         {
             return OperationResult<ErrorRecord>.Fail(Reasons.FORBIDDEN);
         }
@@ -272,7 +324,7 @@ public class ErrorService : INotificationStateStore
 
         return Change(userId, errorId, expectedVersion, (error, now) =>
         {
-            if (error.ReporterUserId != userId)
+            if (!isManager && error.ReporterUserId != userId)
             {
                 return Reasons.NOT_REPORTER;
             }

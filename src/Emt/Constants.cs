@@ -60,6 +60,7 @@ public static class Constants
             public const string GET_REPORT_FORM_DATA = "funcGetReportFormData";
             public const string SUBMIT_ERROR = "funcSubmitError";
             public const string GET_MY_ERRORS = "funcGetMyErrors";
+            public const string DISMISS_MY_ERRORS = "funcDismissMyErrors";
             public const string CANCEL_ERROR = "funcCancelError";
             public const string DELETE_ERROR = "funcDeleteError";
             public const string GET_ERROR_DETAIL = "funcGetErrorDetail";
@@ -80,6 +81,7 @@ public static class Constants
             public const string GET_REPORT_FORM_DATA = "funcResponseGetReportFormData";
             public const string SUBMIT_ERROR = "funcResponseSubmitError";
             public const string GET_MY_ERRORS = "funcResponseGetMyErrors";
+            public const string DISMISS_MY_ERRORS = "funcResponseDismissMyErrors";
             public const string CHANGE_ERROR = "funcResponseChangeError";
             public const string DELETE_ERROR = "funcResponseDeleteError";
             public const string GET_ERROR_DETAIL = "funcResponseGetErrorDetail";

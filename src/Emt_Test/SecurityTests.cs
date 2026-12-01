@@ -31,6 +31,7 @@ public class SecurityTests
         [Constants.Frontend.Requests.GET_REPORT_FORM_DATA] = Request(Constants.Frontend.Requests.GET_REPORT_FORM_DATA),
         [Constants.Frontend.Requests.SUBMIT_ERROR] = Request(Constants.Frontend.Requests.SUBMIT_ERROR, ("ClientRequestId", Guid.NewGuid().ToString()), ("LocationId", TestEnvironment.Hall1), ("ErrorCodeId", codeId.ToString())),
         [Constants.Frontend.Requests.GET_MY_ERRORS] = Request(Constants.Frontend.Requests.GET_MY_ERRORS),
+        [Constants.Frontend.Requests.DISMISS_MY_ERRORS] = Request(Constants.Frontend.Requests.DISMISS_MY_ERRORS),
         [Constants.Frontend.Requests.CANCEL_ERROR] = Request(Constants.Frontend.Requests.CANCEL_ERROR, ("ErrorId", errorId.ToString()), ("ExpectedVersion", 1), ("Text", "x")),
         [Constants.Frontend.Requests.DELETE_ERROR] = Request(Constants.Frontend.Requests.DELETE_ERROR, ("ErrorId", errorId.ToString())),
         [Constants.Frontend.Requests.GET_ERROR_DETAIL] = Request(Constants.Frontend.Requests.GET_ERROR_DETAIL, ("ErrorId", errorId.ToString())),
@@ -100,9 +101,17 @@ public class SecurityTests
         var handler = CreateHandler(env);
         var requests = ValidRequests(error.Id, env.GenCode);
 
-        var report = new[] { Constants.Frontend.Requests.GET_REPORT_FORM_DATA, Constants.Frontend.Requests.SUBMIT_ERROR, Constants.Frontend.Requests.GET_MY_ERRORS, Constants.Frontend.Requests.CANCEL_ERROR };
+        var report = new[] { Constants.Frontend.Requests.GET_REPORT_FORM_DATA, Constants.Frontend.Requests.SUBMIT_ERROR, Constants.Frontend.Requests.GET_MY_ERRORS, Constants.Frontend.Requests.DISMISS_MY_ERRORS };
+        // cancelling a report: the reporter or an error manager
+        var reportOrManage = new[] { Constants.Frontend.Requests.CANCEL_ERROR };
         var manage = new[] { Constants.Frontend.Requests.CHANGE_ERROR_STATUS, Constants.Frontend.Requests.ASSIGN_ERROR, Constants.Frontend.Requests.CHANGE_ERROR_SEVERITY, Constants.Frontend.Requests.ADD_ERROR_NOTE, Constants.Frontend.Requests.GET_ASSIGNABLE_USERS, Constants.Frontend.Requests.DELETE_ERROR };
         var catalog = new[] { Constants.Frontend.Requests.GET_ERROR_CODES, Constants.Frontend.Requests.SAVE_ERROR_CODE, Constants.Frontend.Requests.DELETE_ERROR_CODE, Constants.Frontend.Requests.GET_SETTINGS, Constants.Frontend.Requests.SAVE_SETTINGS };
+
+        // dora has no permission at all
+        foreach (var function in reportOrManage)
+        {
+            Assert.AreEqual(Reasons.FORBIDDEN, (string?)Send(handler, TestEnvironment.Dora, requests[function])["Reason"], $"dora {function}");
+        }
 
         // anna only reports: no management, no catalog
         foreach (var function in manage.Concat(catalog))
@@ -117,7 +126,7 @@ public class SecurityTests
         }
 
         // fay only manages the catalog
-        foreach (var function in report.Concat(manage).Concat(new[] { Constants.Frontend.Requests.GET_ERROR_DETAIL }))
+        foreach (var function in report.Concat(manage).Concat(reportOrManage).Concat(new[] { Constants.Frontend.Requests.GET_ERROR_DETAIL }))
         {
             Assert.AreEqual(Reasons.FORBIDDEN, (string?)Send(handler, TestEnvironment.Fay, requests[function])["Reason"], $"fay {function}");
         }
@@ -133,7 +142,7 @@ public class SecurityTests
 
         var asManager = env.Errors.GetDetail(TestEnvironment.Ben, error.Id);
         Assert.IsTrue(asManager.Successful);
-        CollectionAssert.AreEquivalent(new[] { ErrorAction.Acknowledge, ErrorAction.StartProgress, ErrorAction.Resolve, ErrorAction.Reject }, asManager.Value!.AllowedActions);
+        CollectionAssert.AreEquivalent(new[] { ErrorAction.Acknowledge, ErrorAction.StartProgress, ErrorAction.Resolve, ErrorAction.Reject, ErrorAction.Cancel }, asManager.Value!.AllowedActions);
 
         var asReporter = env.Errors.GetDetail(TestEnvironment.Anna, error.Id);
         Assert.IsTrue(asReporter.Successful);
@@ -144,19 +153,27 @@ public class SecurityTests
         Assert.AreEqual(Reasons.NOT_FOUND, env.Errors.GetDetail(TestEnvironment.Ben, Guid.NewGuid()).Reason);
 
         var hana = env.Errors.GetDetail(TestEnvironment.Hana, error.Id).Value!;
-        Assert.IsFalse(hana.AllowedActions.Contains(ErrorAction.Cancel), "only the reporter cancels, not a user who may report");
+        Assert.IsTrue(hana.AllowedActions.Contains(ErrorAction.Cancel), "a manager may cancel a report of somebody else");
     }
 
     [TestMethod]
-    public void UT_SEC_02_Only_the_reporter_cancels_and_only_while_the_error_is_new()
+    public void UT_SEC_02_The_reporter_or_a_manager_cancels_and_only_while_the_error_is_new()
     {
         var env = new TestEnvironment();
         var error = env.Submit(TestEnvironment.Anna);
 
-        Assert.AreEqual(Reasons.NOT_REPORTER, env.Errors.Cancel(TestEnvironment.Chris, error.Id, error.Version, "x").Reason);
-        Assert.AreEqual(Reasons.FORBIDDEN, env.Errors.Cancel(TestEnvironment.Ben, error.Id, error.Version, "x").Reason, "ben has no report permission");
+        Assert.AreEqual(Reasons.NOT_REPORTER, env.Errors.Cancel(TestEnvironment.Chris, error.Id, error.Version, "x").Reason, "another reporter");
+        Assert.AreEqual(Reasons.FORBIDDEN, env.Errors.Cancel(TestEnvironment.Dora, error.Id, error.Version, "x").Reason, "no permission");
         Assert.IsTrue(env.Index.TryGet(error.Id, out var stored));
         Assert.AreEqual(ErrorStatus.New, stored.Status);
+
+        var byManager = env.Errors.Cancel(TestEnvironment.Ben, error.Id, error.Version, "Reported by mistake");
+        Assert.IsTrue(byManager.Successful, "a manager may cancel a report");
+        Assert.AreEqual(ErrorStatus.Cancelled, byManager.Value!.Status);
+
+        var acknowledged = env.Submit(TestEnvironment.Anna);
+        var handled = env.Errors.ChangeStatus(TestEnvironment.Gil, acknowledged.Id, "Acknowledge", acknowledged.Version, null).Value!;
+        Assert.IsFalse(env.Errors.Cancel(TestEnvironment.Ben, acknowledged.Id, handled.Version, "x").Successful, "only while nobody works on it");
     }
 
     [TestMethod]
