@@ -15,7 +15,7 @@ public static class ErrorLifecycle
 
     public static bool RequiresText(ErrorAction action) => action is ErrorAction.Resolve or ErrorAction.Reopen or ErrorAction.Reject or ErrorAction.Cancel;
 
-    /// <summary>Cancel is the action of the reporter, all others are actions of an error manager.</summary>
+    /// <summary>Cancel is the action of the reporter (an error manager may cancel a report as well), all others are actions of an error manager.</summary>
     public static bool IsReporterAction(ErrorAction action) => action == ErrorAction.Cancel;
 
     public static bool TryGetTarget(ErrorStatus from, ErrorAction action, out ErrorStatus to)
@@ -62,7 +62,7 @@ public static class ErrorLifecycle
                 continue;
             }
 
-            var allowed = IsReporterAction(action) ? isReporter : isManager;
+            var allowed = IsReporterAction(action) ? isReporter || isManager : isManager;
             if (allowed)
             {
                 result.Add(action);

@@ -92,4 +92,101 @@ public class DeleteAndMyErrorsTableTests
         Assert.AreEqual(1, rows.Count);
         Assert.AreEqual(own.Id, rows[0].Id);
     }
+
+    // ---- "Alle Meldungen quittieren" ----
+
+    private static ErrorRecord Resolve(TestEnvironment env, ErrorRecord error)
+    {
+        var acknowledged = env.Errors.ChangeStatus(TestEnvironment.Ben, error.Id, "Acknowledge", error.Version, null).Value!;
+        var started = env.Errors.ChangeStatus(TestEnvironment.Ben, error.Id, "StartProgress", acknowledged.Version, null).Value!;
+        return env.Errors.ChangeStatus(TestEnvironment.Ben, error.Id, "Resolve", started.Version, "Reader replaced").Value!;
+    }
+
+    [TestMethod]
+    public void UT_DISMISS_01_Dismissing_hides_the_finished_errors_from_the_reporter_only()
+    {
+        var env = new TestEnvironment();
+        var resolved = Resolve(env, env.Submit(TestEnvironment.Anna));
+        var cancelled = env.Submit(TestEnvironment.Anna);
+        _ = env.Errors.Cancel(TestEnvironment.Anna, cancelled.Id, cancelled.Version, "Pressed by mistake");
+        var open = env.Submit(TestEnvironment.Anna);
+        var acknowledged = env.Submit(TestEnvironment.Anna);
+        var inHandling = env.Errors.ChangeStatus(TestEnvironment.Ben, acknowledged.Id, "Acknowledge", acknowledged.Version, null).Value!;
+        var others = Resolve(env, env.Submit(TestEnvironment.Chris));
+
+        var result = env.Errors.DismissMyErrors(TestEnvironment.Anna);
+
+        Assert.IsTrue(result.Successful);
+        Assert.AreEqual(2, result.Value, "the resolved and the cancelled error");
+        CollectionAssert.AreEquivalent(new[] { open.Id, acknowledged.Id }, env.Errors.GetMyErrors(TestEnvironment.Anna).Value!.Select(e => e.Id).ToArray(), "errors in handling stay on the page of the reporter");
+        CollectionAssert.AreEquivalent(new[] { open.Id, acknowledged.Id }, env.MyErrors.GetErrorsOf(TestEnvironment.Anna).Select(e => e.Id).ToArray());
+        Assert.AreEqual(others.Id, env.Errors.GetMyErrors(TestEnvironment.Chris).Value![0].Id, "the errors of another reporter are not touched");
+
+        Assert.IsTrue(env.Index.TryGet(resolved.Id, out var stillThere), "managers and technicians still see it");
+        Assert.AreEqual(ErrorStatus.Resolved, stillThere.Status, "the status does not change");
+        Assert.AreEqual(resolved.Version, stillThere.Version, "no change of the handling");
+        Assert.AreEqual(resolved.Events.Count, stillThere.Events.Count, "no history entry");
+        Assert.IsTrue(env.Index.TryGet(acknowledged.Id, out var untouched));
+        Assert.AreEqual(0, untouched.ReporterDismissedAt);
+        Assert.AreEqual(inHandling.Version, untouched.Version);
+        Assert.IsTrue(env.Errors.GetDetail(TestEnvironment.Ben, resolved.Id).Successful);
+        Assert.IsTrue(env.Errors.GetDetail(TestEnvironment.Anna, resolved.Id).Successful, "the reporter can still open it, e.g. from a notification");
+    }
+
+    [TestMethod]
+    public void UT_DISMISS_02_Nobody_is_notified_and_the_error_is_written_to_the_store()
+    {
+        var env = new TestEnvironment();
+        var error = Resolve(env, env.Submit(TestEnvironment.Anna));
+        var before = env.Observer.Changes.Count;
+
+        _ = env.Errors.DismissMyErrors(TestEnvironment.Anna);
+
+        Assert.AreEqual(before + 1, env.Observer.Changes.Count);
+        Assert.AreEqual(ErrorChangeType.ReporterDismissed, env.Observer.Changes.Last().Type);
+        Assert.AreEqual(0, Emt_Server.Notifications.NotificationRecipients.Resolve(env.Observer.Changes.Last().Error, ErrorChangeType.ReporterDismissed, env.Permissions.HasPermission, () => []).Count);
+        Assert.IsTrue(env.Store.Records[error.Id].ReporterDismissedAt > 0, "the dismissal survives a restart");
+    }
+
+    [TestMethod]
+    public void UT_DISMISS_03_Only_somebody_who_may_report_can_dismiss_and_a_second_call_dismisses_nothing()
+    {
+        var env = new TestEnvironment();
+        _ = Resolve(env, env.Submit(TestEnvironment.Anna));
+
+        Assert.AreEqual(Reasons.FORBIDDEN, env.Errors.DismissMyErrors(TestEnvironment.Ben).Reason);
+        Assert.AreEqual(Reasons.FORBIDDEN, env.Errors.DismissMyErrors(TestEnvironment.Dora).Reason);
+        Assert.AreEqual(1, env.Errors.DismissMyErrors(TestEnvironment.Anna).Value);
+        Assert.AreEqual(0, env.Errors.DismissMyErrors(TestEnvironment.Anna).Value);
+    }
+
+    // ---- the remark of the technician ("Anmerkung") ----
+
+    [TestMethod]
+    public void UT_NOTE_01_The_newest_remark_of_the_handling_side_is_a_column_of_the_table()
+    {
+        var env = new TestEnvironment();
+        var error = env.Submit(TestEnvironment.Anna);
+        Assert.AreEqual("-", ErrorListTable.ToRow(error)[ErrorListTable.NOTE], "no remark yet");
+
+        _ = env.Errors.AddNote(TestEnvironment.Ben, error.Id, "Waiting for the part");
+        env.Index.TryGet(error.Id, out var withNote);
+        Assert.AreEqual("Waiting for the part", ErrorListTable.ToRow(withNote!)[ErrorListTable.NOTE]);
+
+        var resolved = env.Errors.ChangeStatus(TestEnvironment.Ben, error.Id, "Resolve", withNote!.Version, "Reader replaced").Value!;
+        Assert.AreEqual("Reader replaced", ErrorListTable.ToRow(resolved)[ErrorListTable.NOTE], "the text of the newest action wins");
+    }
+
+    [TestMethod]
+    public void UT_NOTE_02_What_the_reporter_wrote_when_cancelling_is_no_remark()
+    {
+        var env = new TestEnvironment();
+        var error = env.Submit(TestEnvironment.Anna);
+        _ = env.Errors.AddNote(TestEnvironment.Ben, error.Id, "On my way");
+        env.Index.TryGet(error.Id, out var current);
+
+        var cancelled = env.Errors.Cancel(TestEnvironment.Anna, error.Id, current!.Version, "Pressed by mistake").Value!;
+
+        Assert.AreEqual("On my way", cancelled.GetLatestNote());
+    }
 }

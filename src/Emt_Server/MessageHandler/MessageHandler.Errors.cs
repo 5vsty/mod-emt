@@ -91,6 +91,21 @@ internal partial class MessageHandler
         Send(ctx, reply);
     }
 
+    private void HandleDismissMyErrors(in WsMessageContext<EmtSession, EmtWebsocket> ctx, JObject message, JToken token)
+    {
+        const string response = Constants.Frontend.Responses.DISMISS_MY_ERRORS;
+        var result = Errors.DismissMyErrors(ctx.session.UserGuid);
+        if (!result.Successful)
+        {
+            Send(ctx, CreateFailure(response, token, message, result));
+            return;
+        }
+
+        var reply = CreateResponse(response, token, message, true);
+        reply["Count"] = result.Value;
+        Send(ctx, reply);
+    }
+
     private void HandleDeleteError(in WsMessageContext<EmtSession, EmtWebsocket> ctx, JObject message, JToken token)
     {
         const string response = Constants.Frontend.Responses.DELETE_ERROR;
@@ -143,6 +158,7 @@ internal partial class MessageHandler
         reply["Error"] = result.Value!.Error.ToSummaryJson(true);
         reply["Events"] = new JArray(result.Value.Error.Events.Select(e => e.ToJson()));
         reply["AllowedActions"] = new JArray(result.Value.AllowedActions.Select(action => action.ToWire()));
+        reply["CodeDescription"] = result.Value.CodeDescription;
 
         // all errors stay on ILP, there is no archive (Gate 2 condition D-11); the field is part of the contract
         reply["Archived"] = false;

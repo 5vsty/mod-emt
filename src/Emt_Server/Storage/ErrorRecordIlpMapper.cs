@@ -39,6 +39,7 @@ internal static class ErrorRecordIlpMapper
         public const string LAST_CHANGED_AT = "LastChangedAt";
         public const string LAST_CHANGED_BY_NAME = "LastChangedByName";
         public const string FINALIZED_AT = "FinalizedAt";
+        public const string REPORTER_DISMISSED_AT = "ReporterDismissedAt";
         public const string NOTIFICATION_ID = "NotificationId";
         public const string NOTIFICATION_STATE = "NotificationState";
         public const string VERSION = "Version";
@@ -89,6 +90,7 @@ internal static class ErrorRecordIlpMapper
         SetIfChanged(state, Keys.LAST_CHANGED_AT, new LongState(record.LastChangedAt));
         SetIfChanged(state, Keys.LAST_CHANGED_BY_NAME, new StringState(record.LastChangedByName));
         SetIfChanged(state, Keys.FINALIZED_AT, new LongState(record.FinalizedAt));
+        SetIfChanged(state, Keys.REPORTER_DISMISSED_AT, new LongState(record.ReporterDismissedAt));
         SetIfChanged(state, Keys.NOTIFICATION_ID, new StringState(record.NotificationId));
         SetIfChanged(state, Keys.NOTIFICATION_STATE, new StringState(record.NotificationState));
         SetIfChanged(state, Keys.VERSION, new IntState(record.Version));
@@ -137,6 +139,12 @@ internal static class ErrorRecordIlpMapper
         allPresent &= dict.TryGetLongTolerant(Keys.LAST_CHANGED_AT, out var lastChangedAt);
         allPresent &= dict.TryGetString(Keys.LAST_CHANGED_BY_NAME, out var lastChangedByName);
         allPresent &= dict.TryGetLongTolerant(Keys.FINALIZED_AT, out var finalizedAt);
+        // errors saved before the field existed have none: they are not dismissed
+        if (!dict.TryGetLongTolerant(Keys.REPORTER_DISMISSED_AT, out var reporterDismissedAt))
+        {
+            reporterDismissedAt = 0;
+        }
+
         allPresent &= dict.TryGetString(Keys.NOTIFICATION_ID, out var notificationId);
         allPresent &= dict.TryGetString(Keys.NOTIFICATION_STATE, out var notificationState);
         allPresent &= dict.TryGetIntTolerant(Keys.VERSION, out var version);
@@ -200,6 +208,7 @@ internal static class ErrorRecordIlpMapper
             LastChangedAt = lastChangedAt,
             LastChangedByName = lastChangedByName,
             FinalizedAt = finalizedAt,
+            ReporterDismissedAt = reporterDismissedAt,
             NotificationId = notificationId,
             NotificationState = notificationState,
             Version = version,

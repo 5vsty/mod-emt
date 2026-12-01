@@ -47,6 +47,7 @@ internal partial class MessageHandler
             [Constants.Frontend.Requests.GET_REPORT_FORM_DATA] = HandleGetReportFormData,
             [Constants.Frontend.Requests.SUBMIT_ERROR] = HandleSubmitError,
             [Constants.Frontend.Requests.GET_MY_ERRORS] = HandleGetMyErrors,
+            [Constants.Frontend.Requests.DISMISS_MY_ERRORS] = HandleDismissMyErrors,
             [Constants.Frontend.Requests.CANCEL_ERROR] = HandleCancelError,
             [Constants.Frontend.Requests.DELETE_ERROR] = HandleDeleteError,
             [Constants.Frontend.Requests.GET_ERROR_DETAIL] = HandleGetErrorDetail,

@@ -34,7 +34,9 @@ The module is **inactive by default** (`Active: false`): it then only sends `Loa
 | `Location.FdfVersion` / `ProjectPath` / `SelectableAreaTypes` | `1` / `Config/project.json` / `[]` (all area types) |
 | `ErrorNumber.Prefix` / `MinDigits` | `EMT-` / `6` (only the counter of the errors of earlier versions; new numbers come from the IdManager, series `ER`) |
 | `List.LiveUpdateDebounceMs` | `1000` |
-| `StatusColors` | one entry per status: a tone (`neutral`, `info`, `success`, `warning`, `error`) or `{ "Background": "#...", "Text": "#..." }`; sent to the frontend, a missing status keeps its default (NEW error, ACKNOWLEDGED warning, IN_PROGRESS info, RESOLVED / CLOSED success, REJECTED / CANCELLED neutral) |
+| `ReportPage.TileFields` | what a tile of the operator page shows, in this order, at most 3 of `Title`, `Code`, `Status`, `ReportedAt`, `ErrorNumber` (the last three belong to the newest open error of the code); default `["Status", "Title"]` (the status chip above the title); unknown names are ignored, an empty list gives the default |
+| `ReportPage.ColoredTiles` | statuses in which a tile of the operator page takes the colour of the status (`StatusColors`) as background; in any other status it stays white; default `["NEW", "ACKNOWLEDGED", "IN_PROGRESS"]` |
+| `StatusColors` | the colour of a status on every screen (error list, error detail, operator tiles and table), so a status always looks alike; one entry per status: a tone (`neutral`, `info`, `success`, `warning`, `error`) or `{ "Background": "#...", "Text": "#..." }`; a missing status keeps its default (NEW success = green, ACKNOWLEDGED warning, IN_PROGRESS info, RESOLVED / CLOSED / REJECTED / CANCELLED neutral) |
 
 ## Notifications
 
@@ -64,6 +66,14 @@ The work runs in the background in the order of the changes (`NotificationObserv
 Site setup of the Notifications module: the translations of EMT (`VIS/emt/src/translation/languages`) must be in its `TranslationsPath`; the three scopes of its permissions need a group each in `groups.json`; either set `ActiveNotifications.RowClickButton: "OPEN"` (a click on the row opens the error) or put `BUTTONS` into `ActiveNotifications.Columns` to show the buttons.
 
 Note: the config in ILP is created by ConfigurationManager only once; to switch the notifications on for an existing site the `Notifications` values must be changed in ILP as well, not only in the json file.
+
+## The reporter page
+
+A user with only `Report-Errors` sees tiles (one per error code, coloured by the status of the newest own error) and a small table of the own errors: message, reported at, status, remark. The page is always the reporter's view; somebody who also has `Manage-Errors` (e.g. an admin) gets the manager actions in the error list, not here.
+
+* **Remark (`Anmerkung`)**: the newest note of the handling side, or the text of a status action (resolve, reject, ...), see `ErrorRecord.GetLatestNote()`. What the reporter wrote when cancelling is not a remark. Column `Note` of `ErrorListTable` and of the own errors table.
+* **Acknowledge all (`funcDismissMyErrors`)**: the button on the report page was removed (2026-12-01); the backend function stays (it hides the reporter's resolved and final errors from the reporter's page, sets `ReporterDismissedAt`, changes nothing else).
+* **Error detail of a manager (2026-12-01)**: no status buttons, no assignee and no severity selection any more; the status will follow the ticket (see `docs/TICKETING-INTEGRATION-PLAN.md`). The button "Create ticket" is the place of that link and does nothing yet. Cancelling the report asks for a reason; the reporter cancels the own report and an error manager any report, both only while the error is new. The description shown is the current description of the error code in the catalog (`CodeDescription` of `funcResponseGetErrorDetail`), so a change in the catalog shows on every error of the code.
 
 ## Error codes and error numbers
 

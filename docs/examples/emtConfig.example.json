@@ -25,13 +25,17 @@
       "FacilityId": "<id of a facility (group) that exists in the project; the notification table only shows notifications of a known facility>"
     },
     "StatusColors": {
-      "NEW": "error",
+      "NEW": "success",
       "ACKNOWLEDGED": "warning",
       "IN_PROGRESS": "info",
-      "RESOLVED": "success",
-      "CLOSED": "success",
+      "RESOLVED": "neutral",
+      "CLOSED": "neutral",
       "REJECTED": "neutral",
       "CANCELLED": { "Background": "#e0e0e0", "Text": "#333333" }
+    },
+    "ReportPage": {
+      "TileFields": ["Status", "Title"],
+      "ColoredTiles": ["NEW", "ACKNOWLEDGED", "IN_PROGRESS"]
     }
   }
 }

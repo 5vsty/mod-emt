@@ -65,6 +65,8 @@ workspace (`FEATURE-2026-001`: BA v0.9, design addendum v0.3, `10-implementation
 
 ## 6. Not done / follow-ups
 
+* **No ticketing yet.** EMT does not use the ticketing module (Jan) to create a ticket for the technician; assignment and notifications of EMT itself are all there is. Where a ticket should be created (on assignment, or on the first acknowledge) and who owns the status is open.
+* **Location vs. workstation.** Every workstation will have its own error code configuration, so the code already says where the error is. The location picker of the report page is off (`Location.Enabled` false) and should stay off; when the workstation module is merged, the code gets its workstation (the unused `Scope` of an error code is the place) and `Submit` fills `LocationId` / `LocationPath` of the error from it, so the tables and notifications keep a location.
 * The history of the Notifications module (`HistoricNotifications`, SQL) does not filter by recipient yet, so notifications with a recipient are not written to it.
 * Suggested for the Notifications team: `Notifications_Client` should run button actions off the ILP thread itself, so every module that uses buttons is safe.
 * The error number prefix settings `ErrorNumber.Prefix` / `MinDigits` only matter for the old counter now (numbers come from the IdManager).
