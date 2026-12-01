@@ -1,0 +1,135 @@
+namespace FSDEV.MOD.Emt.Emt.Workstations;
+
+/// <summary>
+/// The contract of the workstation part of EMT (FEATURE-2026-002, 07-api-and-data-contracts).
+/// Messages use the EMT id <see cref="Constants.Frontend.EMT_GUID"/>; every function name contains "Workstation".
+/// </summary>
+public static class WorkstationConstants
+{
+    public const string MESSAGE_HANDLER_ID = "[WorkstationMessageHandler]";
+    public const string SESSION_REMOVED_HANDLER_ID = "[WorkstationSubscriberRegistry]";
+
+    public static class Permissions
+    {
+        /// <summary>Own scope in Config/Modules/Emt/permissions.json, next to the EMT scope <see cref="Constants.Permissions.SCOPE_ID"/>.</summary>
+        public const string SCOPE_ID = "c49b8c1b-b9c9-450a-83a6-267bab01fde2";
+
+        /// <summary>Visible: menu, table, snapshot, detail, pushes.</summary>
+        public const string READ = "Read-Workstations";
+        public const string CREATE = "Create-Workstations";
+        public const string EDIT = "Edit-Workstations";
+        public const string DELETE = "Delete-Workstations";
+
+        public static readonly IReadOnlyList<string> ALL = [READ, CREATE, EDIT, DELETE];
+    }
+
+    public static class Tables
+    {
+        public const string WORKSTATION_LIST = "8a008fdb-f5ab-4089-8157-a9a274413a14";
+    }
+
+    public static class Paths
+    {
+        public const string WORKSTATIONS = $"{Constants.Ilp.Paths.ROOT}/Workstations";
+
+        public static string Of(Guid workstationId) => $"{WORKSTATIONS}/{workstationId}";
+    }
+
+    public static class Config
+    {
+        public const string WORKSTATION = "Workstation";
+        public const string ENABLED = "Enabled";
+        public const string TYPES = "Types";
+        public const string TYPE_ID = "Id";
+        public const string TYPE_NAME = "Name";
+        public const string TYPE_ICON = "Icon";
+        public const string HALL_LABELS = "HallLabels";
+        public const string FLOOR_LABELS = "FloorLabels";
+    }
+
+    public static class Requests
+    {
+        public const string GET_SNAPSHOT = "funcGetWorkstationSnapshot";
+        public const string GET = "funcGetWorkstation";
+        public const string CREATE = "funcCreateWorkstation";
+        public const string UPDATE = "funcUpdateWorkstation";
+        public const string DELETE = "funcDeleteWorkstation";
+
+        public static readonly IReadOnlyList<string> ALL = [GET_SNAPSHOT, GET, CREATE, UPDATE, DELETE];
+    }
+
+    public static class Responses
+    {
+        public const string GET_SNAPSHOT = "funcResponseGetWorkstationSnapshot";
+        public const string GET = "funcResponseGetWorkstation";
+        public const string CREATE = "funcResponseCreateWorkstation";
+        public const string UPDATE = "funcResponseUpdateWorkstation";
+        public const string DELETE = "funcResponseDeleteWorkstation";
+    }
+
+    public static class Push
+    {
+        public const string CHANGED = "funcWorkstationChanged";
+    }
+
+    /// <summary>Reason values (07 §3.3); the frontend translates them as WORKSTATION_REASON_&lt;Reason&gt;.</summary>
+    public static class Reasons
+    {
+        public const string FORBIDDEN = Domain.Reasons.FORBIDDEN;
+        public const string NOT_FOUND = Domain.Reasons.NOT_FOUND;
+        public const string VALIDATION_FAILED = Domain.Reasons.VALIDATION_FAILED;
+        public const string CODE_EXISTS = Domain.Reasons.CODE_EXISTS;
+        public const string CODE_IMMUTABLE = "CodeImmutable";
+        public const string CONFLICT = Domain.Reasons.CONFLICT;
+        public const string UNAVAILABLE = Domain.Reasons.UNAVAILABLE;
+        public const string INTERNAL = Domain.Reasons.INTERNAL;
+    }
+
+    /// <summary>ValidationErrors[].MessageKey (07 §3.3).</summary>
+    public static class MessageKeys
+    {
+        public const string CODE_REQUIRED = "WORKSTATION_CODE_REQUIRED";
+        public const string CODE_FORMAT = "WORKSTATION_CODE_FORMAT";
+        public const string CODE_EXISTS = "WORKSTATION_CODE_EXISTS";
+        public const string NAME_REQUIRED = "WORKSTATION_NAME_REQUIRED";
+        public const string NAME_TOO_LONG = "WORKSTATION_NAME_TOO_LONG";
+        public const string TYPE_INVALID = "WORKSTATION_TYPE_INVALID";
+        public const string STATUS_INVALID = "WORKSTATION_STATUS_INVALID";
+        public const string POSITION_INVALID = "WORKSTATION_POSITION_INVALID";
+        public const string DESCRIPTION_TOO_LONG = "WORKSTATION_DESCRIPTION_TOO_LONG";
+        public const string RESPONSIBLE_TOO_LONG = "WORKSTATION_RESPONSIBLE_TOO_LONG";
+        public const string NOTES_TOO_LONG = "WORKSTATION_NOTES_TOO_LONG";
+    }
+
+    /// <summary>Field names used in ValidationErrors[].Field and in the payloads.</summary>
+    public static class Fields
+    {
+        public const string WORKSTATION_ID = "WorkstationId";
+        public const string EXPECTED_VERSION = "ExpectedVersion";
+        public const string CODE = "Code";
+        public const string NAME = "Name";
+        public const string TYPE_ID = "TypeId";
+        public const string STATUS = "Status";
+        public const string ACTIVE = "Active";
+        public const string POSITION = "Position";
+        public const string DESCRIPTION = "Description";
+        public const string RESPONSIBLE = "Responsible";
+        public const string NOTES = "Notes";
+    }
+
+    /// <summary>03 § Data constraints v0.4 and 07 §3.3.</summary>
+    public static class Limits
+    {
+        // The code length (1–20) is part of the pattern in CodeNormalizer.
+        public const int NAME_MAX_LENGTH = 100;
+        public const int DESCRIPTION_MAX_LENGTH = 1000;
+        public const int RESPONSIBLE_MAX_LENGTH = 100;
+        public const int NOTES_MAX_LENGTH = 2000;
+        public const int HALL_MAX_LENGTH = 100;
+        public const int FLOOR_RANGE_MAX_LENGTH = 30;
+        public const int Z_MIN = -10000;
+        public const int Z_MAX = 10000;
+        public const int FLOOR_MIN = 0;
+        public const int FLOOR_MAX = 999;
+    }
+}

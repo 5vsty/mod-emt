@@ -84,6 +84,28 @@ Every numeric field that EMT reads from ILP is read tolerant (`IlpNumberReading`
 
 See [docs/HANDOVER-2026-11.md](docs/HANDOVER-2026-11.md) (merge order, dependencies, configuration, pitfalls, smoke test) and `docs/examples/`.
 
+## Workstations
+
+FEATURE-2026-002 adds a register of workstations with a point on the hall drawing. The code lives in `src/Emt/Workstations/` and
+`src/Emt_Server/Workstations/`; it is started by `WorkstationModule.TryStart` at the end of the EMT start and is isolated from it
+(a failing start is logged, every workstation request is then answered with `Unavailable`, the error part keeps running).
+
+| Item | Value |
+|---|---|
+| Switch | ModuleConfig block `Workstation.Enabled`, **default `false`** (nothing registered, nothing written to ILP). EMT `Active: false` disables it too |
+| Config | `Workstation.Types` (`Id`, `Name` per language, `Icon`), `HallLabels` (`{ "Halle102": "Hall 2" }`), `FloorLabels` (`{ "Halle102": { "1": "OG" } }`) |
+| Permissions | own scope `c49b8c1b-b9c9-450a-83a6-267bab01fde2` in `Config/Modules/Emt/permissions.json`: `Read-Workstations`, `Create-Workstations`, `Edit-Workstations`, `Delete-Workstations` (Create/Edit/Delete also need Read). The three EMT permissions stay in scope `b3c5933c-…` |
+| Messages | id `33d46b35-…` (EMT), handled by an own FES handler: `funcGetWorkstationSnapshot`, `funcGetWorkstation`, `funcCreateWorkstation`, `funcUpdateWorkstation`, `funcDeleteWorkstation`; push `funcWorkstationChanged` only to websockets that asked for the snapshot and still have Read |
+| Table | AMF model `8a008fdb-f5ab-4089-8157-a9a274413a14` (no CSV), served only to users with Read |
+
+| ILP path | Owner | Content |
+|---|---|---|
+| `Emt/Workstations/<Id>` | EMT | one dictionary per workstation; `Position` `{X, Y, Z, Hall, Floor, FloorRange}` is absent when not placed |
+
+The position is chosen in the "Workstation" view mode of the Visualization and saved with `funcCreateWorkstation` / `funcUpdateWorkstation` (`Position` null removes it); the backend only checks types and ranges. The workstations never read the
+facility structure (`Config/structure.json`, `Config/project.json`, IlpParser). The seed files in `src/Emt/ModuleConfig/DefaultConfigJson/`
+contain the block (enabled, as a sample for a site) and the scope with the four permissions; putting them on ILP is done per site.
+
 ## Known limitations
 
 - Notifications are optional and off by default, see "Notifications" above.

@@ -12,12 +12,12 @@
 
 	<ItemGroup>
 		<PackageReference Include="FSDEV.AMF.Controls.CSharpControls.Table" Version="7.2.0" />
-		<PackageReference Include="FSDEV.Common.FDF.IlpParser.IlpParser" Version="1.2.0" />
+		<PackageReference Include="FSDEV.Common.FDF.IlpParser.IlpParser" Version="1.4.1-rc.1.feature-fdfv1-subtype-matching.105194" />
 		<PackageReference Include="FSDEV.Common.Logger" Version="2.3.0" />
 		<PackageReference Include="FSDEV.FES.Server.Client" Version="3.7.0" />
 		<PackageReference Include="FSDEV.ILP.Intralogistikplattform.SystemState_Client" Version="4.1.0" />
 		<PackageReference Include="FSDEV.MOD.IdManager.IdManager_Client" Version="3.1.0" />
-		<PackageReference Include="FSDEV.MOD.Notifications.Notifications_Client" Version="0.0.0" />
+		<PackageReference Include="FSDEV.MOD.Notifications.Notifications_Client" Version="0.0.1-local-emt" />
 		<PackageReference Include="FSDEV.MOD.UserManager.UserManager_Client" Version="6.0.0" />
 	</ItemGroup>
 

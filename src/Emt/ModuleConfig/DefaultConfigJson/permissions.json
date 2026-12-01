@@ -2,7 +2,8 @@
   "ModuleId": "33d46b35-cf3a-4ab4-aa07-d3f58cfe5d7f",
   "Name": "EMT",
   "Scope": [
-    "b3c5933c-a4c0-4bdc-ba61-518f6041a89b"
+    "b3c5933c-a4c0-4bdc-ba61-518f6041a89b",
+    "c49b8c1b-b9c9-450a-83a6-267bab01fde2"
   ],
   "Permissions": {
     "Report-Errors": {
@@ -22,6 +23,22 @@
       "b3c5933c-a4c0-4bdc-ba61-518f6041a89b": [
         "bd8f31f8-a52c-4781-a2b3-32e7f2e56060"
       ]
+    },
+    "Read-Workstations": {
+      "Index": 4,
+      "c49b8c1b-b9c9-450a-83a6-267bab01fde2": []
+    },
+    "Create-Workstations": {
+      "Index": 5,
+      "c49b8c1b-b9c9-450a-83a6-267bab01fde2": []
+    },
+    "Edit-Workstations": {
+      "Index": 6,
+      "c49b8c1b-b9c9-450a-83a6-267bab01fde2": []
+    },
+    "Delete-Workstations": {
+      "Index": 7,
+      "c49b8c1b-b9c9-450a-83a6-267bab01fde2": []
     }
   }
 }

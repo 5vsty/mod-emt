@@ -1,0 +1,145 @@
+using FSDEV.Common.Logger;
+using FSDEV.Common.Translations;
+using FSDEV.FES.Server.Client;
+using FSDEV.ILP.Intralogistikplattform.SystemState.Client;
+using FSDEV.MOD.Emt.Emt.Workstations;
+using FSDEV.MOD.Emt.Emt_Server.Errors;
+using FSDEV.MOD.Emt.Emt_Server.Security;
+using Newtonsoft.Json.Linq;
+using FesClient = FSDEV.FES.Server.Client.IClient;
+using EmtModuleConfig = FSDEV.MOD.Emt.Emt.ModuleConfig.ModuleConfig;
+
+namespace FSDEV.MOD.Emt.Emt_Server.Workstations;
+
+/// <summary>
+/// Starts the workstation part of EMT (FEATURE-2026-002). It is called once at the end of the EMT start and is isolated from it
+/// (05 ADR-001): Workstation.Enabled false → nothing is registered; a failing start is logged and the requests are answered with
+/// Unavailable, while the error part of EMT keeps running. Nothing here reads the facility structure (BR-03, AC-67).
+/// </summary>
+public sealed class WorkstationModule
+{
+    private const string LOG_PREFIX = $"[{nameof(WorkstationModule)}]";
+
+    /// <summary>Always set; without <see cref="Service"/> it answers every allowed request with Unavailable.</summary>
+    public WorkstationMessageHandler Handler { get; }
+    public WorkstationService? Service { get; }
+    public WorkstationListTable? Table { get; }
+    public WorkstationSubscriberRegistry Subscribers { get; }
+
+    private WorkstationModule(WorkstationMessageHandler handler, WorkstationService? service, WorkstationListTable? table, WorkstationSubscriberRegistry subscribers)
+    {
+        Handler = handler;
+        Service = service;
+        Table = table;
+        Subscribers = subscribers;
+    }
+
+    /// <summary>
+    /// Entry point used by <see cref="EmtServer"/>. Never throws and never fails the EMT start.
+    /// </summary>
+    /// <returns>The module, or null if the workstations are disabled or could not even register a handler.</returns>
+    public static WorkstationModule? TryStart(IClientController ilp, Client<EmtSession, EmtWebsocket> fsClient, EmtPermissionService permissions, EmtModuleConfig config, ITranslations translations, IClock clock)
+    {
+        try
+        {
+            var module = Build(ilp, fsClient, permissions, config.JsonRepresentation, config.LiveUpdateDebounceMs, translations, clock);
+            if (module is null)
+            {
+                return null;
+            }
+
+            if (!fsClient.TryAddMessageHandler(WorkstationConstants.MESSAGE_HANDLER_ID, module.Handler.HandleMessage))
+            {
+                Logging.Log(LogLevel.Error, $"{LOG_PREFIX} Could not add the workstation message handler");
+                return null;
+            }
+
+            var subscribers = module.Subscribers;
+            if (!((FesClient)fsClient).TryAddSessionRemovedHandler(WorkstationConstants.SESSION_REMOVED_HANDLER_ID, (_, oldWebsocket) => subscribers.Remove(oldWebsocket.WebsocketId)))
+            {
+                Logging.Log(LogLevel.Warning, $"{LOG_PREFIX} Could not add the session removed handler, closed websockets are only forgotten when a push fails");
+            }
+
+            Logging.Log(LogLevel.Info, $"{LOG_PREFIX} Workstations started ({(module.Handler.IsAvailable ? "available" : "unavailable")})");
+            return module;
+        }
+        catch (Exception exception)
+        {
+            Logging.Log(LogLevel.Error, $"{LOG_PREFIX} Workstations could not be started: {exception.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Creates the parts on the given clients without registering the FES handlers (used by <see cref="TryStart"/> and the tests).
+    /// </summary>
+    /// <returns>null if the block Workstation is missing or disabled; otherwise a module whose handler is in unavailable mode if a step failed.</returns>
+    internal static WorkstationModule? Build(IClientController ilp, FesClient fesClient, EmtPermissionService permissions, JObject moduleConfig, int debounceMs, ITranslations translations, IClock clock)
+    {
+        var config = WorkstationConfig.TryParse(moduleConfig);
+        if (!config.Enabled)
+        {
+            Logging.Log(LogLevel.Info, $"{LOG_PREFIX} Workstation.Enabled is false, the workstations are not started");
+            return null;
+        }
+
+        var subscribers = new WorkstationSubscriberRegistry();
+
+        try
+        {
+            if (TryCreateParts(ilp, fesClient, permissions, config, debounceMs, translations, clock, subscribers, out var service, out var table))
+            {
+                return new WorkstationModule(new WorkstationMessageHandler(service, permissions, subscribers, config), service, table, subscribers);
+            }
+        }
+        catch (Exception exception)
+        {
+            Logging.Log(LogLevel.Error, $"{LOG_PREFIX} Error while starting the workstations: {exception.Message}");
+        }
+
+        Logging.Log(LogLevel.Error, $"{LOG_PREFIX} The workstations are unavailable, every request is answered with Unavailable");
+        return new WorkstationModule(new WorkstationMessageHandler(null, permissions, subscribers, config), null, null, subscribers);
+    }
+
+    private static bool TryCreateParts(IClientController ilp, FesClient fesClient, EmtPermissionService permissions, WorkstationConfig config, int debounceMs, ITranslations translations, IClock clock,
+        WorkstationSubscriberRegistry subscribers, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out WorkstationService? service, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out WorkstationListTable? table)
+    {
+        service = null;
+        table = null;
+
+        var store = new IlpWorkstationStore(ilp);
+        if (!store.TryEnsureRoots())
+        {
+            Logging.Log(LogLevel.Error, $"{LOG_PREFIX} Cannot create the workstation base states on ILP");
+            return false;
+        }
+
+        if (!store.TryLoadAll(out var records))
+        {
+            Logging.Log(LogLevel.Error, $"{LOG_PREFIX} Cannot read the workstations from ILP");
+            return false;
+        }
+
+        var index = new WorkstationIndex();
+        index.Load(records);
+
+        // the AMF table checks no permissions, so it only gets a client that does
+        var tableClient = new AuthorizingFesClient(fesClient, Guid.Parse(WorkstationConstants.Tables.WORKSTATION_LIST), userId => permissions.HasPermission(userId, WorkstationConstants.Permissions.READ));
+        var listTable = new WorkstationListTable(config);
+        if (!listTable.Initialize(tableClient, translations, debounceMs))
+        {
+            return false;
+        }
+
+        listTable.Load(index.GetAll());
+
+        var workstations = new WorkstationService(store, index, permissions, config, clock);
+        workstations.AddObserver(listTable);
+        workstations.AddObserver(new WorkstationPushService(new FesWorkstationSender(fesClient), subscribers, workstations.CanRead, config));
+
+        Logging.Log(LogLevel.Info, $"{LOG_PREFIX} {index.Count} workstations loaded");
+        service = workstations;
+        table = listTable;
+        return true;
+    }
+}

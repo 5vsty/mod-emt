@@ -1,0 +1,326 @@
+using FSDEV.Common.Logger;
+using FSDEV.FES.Server.Client;
+using FSDEV.MOD.Emt.Emt;
+using FSDEV.MOD.Emt.Emt.Validation;
+using FSDEV.MOD.Emt.Emt.Workstations;
+using FSDEV.MOD.Emt.Emt_Server.Security;
+using Newtonsoft.Json.Linq;
+using Constants = FSDEV.MOD.Emt.Emt.Constants;
+using Fields = FSDEV.MOD.Emt.Emt.Workstations.WorkstationConstants.Fields;
+using Reasons = FSDEV.MOD.Emt.Emt.Workstations.WorkstationConstants.Reasons;
+using Requests = FSDEV.MOD.Emt.Emt.Workstations.WorkstationConstants.Requests;
+using Responses = FSDEV.MOD.Emt.Emt.Workstations.WorkstationConstants.Responses;
+using WorkstationPermissions = FSDEV.MOD.Emt.Emt.Workstations.WorkstationConstants.Permissions;
+
+namespace FSDEV.MOD.Emt.Emt_Server.Workstations;
+
+/// <summary>
+/// The FES message handler of the workstations, registered next to the EMT handler (05 ADR-007): it only reacts to messages with the
+/// EMT id that contain one of the five func*Workstation* requests (07 §3.3); the EMT handler ignores these keys. The permission is checked
+/// at the start of every request (Read; Create/Edit/Delete together with Read). Without a service (the start of the workstations failed)
+/// every allowed request is answered with Unavailable (AC-54).
+/// </summary>
+public class WorkstationMessageHandler
+{
+    private const string LOG_PREFIX = WorkstationConstants.MESSAGE_HANDLER_ID;
+
+    private delegate JObject RequestHandler(WsMessageContext<EmtSession, EmtWebsocket> context, JObject message, JToken token);
+
+    private readonly WorkstationService? Service;
+    private readonly EmtPermissionService Permissions;
+    private readonly WorkstationSubscriberRegistry Subscribers;
+    private readonly WorkstationConfig Config;
+    private readonly Dictionary<string, (string Response, string[] RequiredPermissions, RequestHandler Handle)> Handlers;
+
+    /// <param name="service">null = unavailable mode.</param>
+    public WorkstationMessageHandler(WorkstationService? service, EmtPermissionService permissions, WorkstationSubscriberRegistry subscribers, WorkstationConfig config)
+    {
+        Service = service;
+        Permissions = permissions;
+        Subscribers = subscribers;
+        Config = config;
+
+        Handlers = new()
+        {
+            [Requests.GET_SNAPSHOT] = (Responses.GET_SNAPSHOT, [WorkstationPermissions.READ], HandleGetSnapshot),
+            [Requests.GET] = (Responses.GET, [WorkstationPermissions.READ], HandleGet),
+            [Requests.CREATE] = (Responses.CREATE, [WorkstationPermissions.READ, WorkstationPermissions.CREATE], HandleCreate),
+            [Requests.UPDATE] = (Responses.UPDATE, [WorkstationPermissions.READ, WorkstationPermissions.EDIT], HandleUpdate),
+            [Requests.DELETE] = (Responses.DELETE, [WorkstationPermissions.READ, WorkstationPermissions.DELETE], HandleDelete),
+        };
+    }
+
+    public bool IsAvailable => Service is not null;
+
+    public void HandleMessage(in WsMessageContext<EmtSession, EmtWebsocket> messageContext)
+    {
+        var userId = messageContext.session.UserGuid;
+
+        foreach (var messageToken in messageContext.IncomingMessage)
+        {
+            if (messageToken is not JObject message
+                || !message.TryGetValue(Constants.Frontend.ID, out var idToken) || idToken.Type != JTokenType.String
+                || idToken.Value<string>() != Constants.Frontend.EMT_GUID)
+            {
+                continue;
+            }
+
+            foreach (var (requestKey, (responseKey, requiredPermissions, handle)) in Handlers)
+            {
+                if (!message.TryGetValue(requestKey, out var token))
+                {
+                    continue;
+                }
+
+                messageContext.AddResponse([Handle(messageContext, message, token, userId, requestKey, responseKey, requiredPermissions, handle)]);
+                break;
+            }
+        }
+    }
+
+    private JObject Handle(WsMessageContext<EmtSession, EmtWebsocket> context, JObject message, JToken token, Guid userId, string requestKey, string responseKey, string[] requiredPermissions, RequestHandler handle)
+    {
+        try
+        {
+            if (!requiredPermissions.All(permission => Permissions.HasPermission(userId, permission)))
+            {
+                Logging.Log(LogLevel.Info, $"{LOG_PREFIX} {requestKey} of user {userId} denied");
+                return CreateFailure(responseKey, token, Reasons.FORBIDDEN);
+            }
+
+            if (Service is null)
+            {
+                return CreateFailure(responseKey, token, Reasons.UNAVAILABLE);
+            }
+
+            return handle(context, message, token);
+        }
+        catch (Exception exception)
+        {
+            Logging.Log(LogLevel.Error, $"{LOG_PREFIX} {requestKey} of user {userId} failed: {exception.Message}");
+            return CreateFailure(responseKey, token, Reasons.INTERNAL);
+        }
+    }
+
+    private JObject HandleGetSnapshot(WsMessageContext<EmtSession, EmtWebsocket> context, JObject message, JToken token)
+    {
+        var result = Service!.GetSnapshot(context.session.UserGuid);
+        if (!result.Successful)
+        {
+            return CreateFailure(Responses.GET_SNAPSHOT, token, result);
+        }
+
+        // the websocket gets the pushes from now on (05 ADR-005)
+        Subscribers.Add(context.websocket.WebsocketId, context.session.UserGuid);
+
+        var response = CreateResponse(Responses.GET_SNAPSHOT, token, true);
+        response["Workstations"] = new JArray(result.Value!.Workstations.Select(workstation => workstation.ToSummaryJson(Config)));
+        return response;
+    }
+
+    private JObject HandleGet(WsMessageContext<EmtSession, EmtWebsocket> context, JObject message, JToken token)
+    {
+        if (!TryGetWorkstationId(message, token, true, out var workstationId))
+        {
+            return CreateInvalidPayload(Responses.GET, token, Fields.WORKSTATION_ID);
+        }
+
+        var result = Service!.Get(context.session.UserGuid, workstationId);
+        if (!result.Successful)
+        {
+            return CreateFailure(Responses.GET, token, result);
+        }
+
+        var response = CreateResponse(Responses.GET, token, true);
+        response["Workstation"] = result.Value!.ToDetailJson(Config);
+        return response;
+    }
+
+    private JObject HandleCreate(WsMessageContext<EmtSession, EmtWebsocket> context, JObject message, JToken token)
+    {
+        if (!TryGetRequestId(token, out var clientRequestId))
+        {
+            return CreateInvalidPayload(Responses.CREATE, token, Requests.CREATE);
+        }
+
+        if (!TryReadInput(message, out var input, out var invalidField))
+        {
+            return CreateInvalidPayload(Responses.CREATE, token, invalidField);
+        }
+
+        var result = Service!.Create(context.session.UserGuid, clientRequestId, input);
+        if (!result.Successful)
+        {
+            return CreateFailure(Responses.CREATE, token, result);
+        }
+
+        var response = CreateResponse(Responses.CREATE, token, true);
+        response["Workstation"] = result.Value!.Workstation.ToDetailJson(Config);
+        response["Duplicate"] = result.Value.Duplicate;
+        return response;
+    }
+
+    private JObject HandleUpdate(WsMessageContext<EmtSession, EmtWebsocket> context, JObject message, JToken token)
+    {
+        if (!TryGetRequestId(token, out var clientRequestId))
+        {
+            return CreateInvalidPayload(Responses.UPDATE, token, Requests.UPDATE);
+        }
+
+        if (!TryGetWorkstationId(message, token, false, out var workstationId))
+        {
+            return CreateInvalidPayload(Responses.UPDATE, token, Fields.WORKSTATION_ID);
+        }
+
+        if (!message.TryGetValue(Fields.EXPECTED_VERSION, out var versionToken) || versionToken.Type != JTokenType.Integer)
+        {
+            return CreateInvalidPayload(Responses.UPDATE, token, Fields.EXPECTED_VERSION);
+        }
+
+        if (!TryReadInput(message, out var input, out var invalidField))
+        {
+            return CreateInvalidPayload(Responses.UPDATE, token, invalidField);
+        }
+
+        var result = Service!.Update(context.session.UserGuid, clientRequestId, workstationId, versionToken.Value<long>(), input);
+        if (!result.Successful)
+        {
+            return CreateFailure(Responses.UPDATE, token, result);
+        }
+
+        var response = CreateResponse(Responses.UPDATE, token, true);
+        response["Workstation"] = result.Value!.ToDetailJson(Config);
+        return response;
+    }
+
+    private JObject HandleDelete(WsMessageContext<EmtSession, EmtWebsocket> context, JObject message, JToken token)
+    {
+        if (!TryGetWorkstationId(message, token, false, out var workstationId))
+        {
+            return CreateInvalidPayload(Responses.DELETE, token, Fields.WORKSTATION_ID);
+        }
+
+        var result = Service!.Delete(context.session.UserGuid, workstationId);
+        if (!result.Successful)
+        {
+            return CreateFailure(Responses.DELETE, token, result);
+        }
+
+        var response = CreateResponse(Responses.DELETE, token, true);
+        response[Fields.WORKSTATION_ID] = workstationId.ToString();
+        return response;
+    }
+
+    // ---- payload ----
+
+    /// <summary>
+    /// The editable fields. Absent or null text fields are "not sent"; Position null means "no position". A field with a wrong JSON type
+    /// makes the whole request invalid (<paramref name="invalidField"/>), except Position which is reported by the validator.
+    /// </summary>
+    internal static bool TryReadInput(JObject message, out WorkstationInput input, out string invalidField)
+    {
+        input = new WorkstationInput();
+        invalidField = string.Empty;
+
+        foreach (var field in new[] { Fields.CODE, Fields.NAME, Fields.TYPE_ID, Fields.STATUS, Fields.DESCRIPTION, Fields.RESPONSIBLE, Fields.NOTES })
+        {
+            if (message.TryGetValue(field, out var token) && token.Type != JTokenType.String && token.Type != JTokenType.Null)
+            {
+                invalidField = field;
+                return false;
+            }
+        }
+
+        bool? active = null;
+        if (message.TryGetValue(Fields.ACTIVE, out var activeToken) && activeToken.Type != JTokenType.Null)
+        {
+            if (activeToken.Type != JTokenType.Boolean)
+            {
+                invalidField = Fields.ACTIVE;
+                return false;
+            }
+
+            active = activeToken.Value<bool>();
+        }
+
+        var positionSent = message.TryGetValue(Fields.POSITION, out var positionToken);
+        var positionValid = WorkstationPosition.TryParse(positionToken, out var position);
+
+        input = new WorkstationInput
+        {
+            Code = GetString(message, Fields.CODE),
+            Name = GetString(message, Fields.NAME),
+            TypeId = GetString(message, Fields.TYPE_ID),
+            Status = GetString(message, Fields.STATUS),
+            Active = active,
+            Position = position,
+            PositionSent = positionSent,
+            PositionInvalid = !positionValid,
+            Description = GetString(message, Fields.DESCRIPTION),
+            Responsible = GetString(message, Fields.RESPONSIBLE),
+            Notes = GetString(message, Fields.NOTES),
+        };
+        return true;
+    }
+
+    private static string? GetString(JObject message, string key) =>
+        message.TryGetValue(key, out var token) && token.Type == JTokenType.String ? token.Value<string>() : null;
+
+    /// <summary>The token of create and update is the client request id: a non-empty string.</summary>
+    private static bool TryGetRequestId(JToken token, out string requestId)
+    {
+        requestId = token.Type == JTokenType.String ? token.Value<string>() ?? string.Empty : string.Empty;
+        return requestId.Trim().Length > 0;
+    }
+
+    /// <summary>The field WorkstationId; for funcGetWorkstation the token is the id (07 §3.3).</summary>
+    private static bool TryGetWorkstationId(JObject message, JToken token, bool tokenIsId, out Guid workstationId)
+    {
+        if (message.TryGetGuid(Fields.WORKSTATION_ID, out workstationId, out _) && workstationId != Guid.Empty)
+        {
+            return true;
+        }
+
+        return tokenIsId && token.Type == JTokenType.String && Guid.TryParse(token.Value<string>(), out workstationId) && workstationId != Guid.Empty;
+    }
+
+    // ---- responses ----
+
+    private static JObject CreateResponse(string responseKey, JToken token, bool successful) => new()
+    {
+        [Constants.Frontend.ID] = Constants.Frontend.EMT_GUID,
+        [responseKey] = token.DeepClone(),
+        ["Successful"] = successful,
+    };
+
+    private static JObject CreateFailure(string responseKey, JToken token, string reason)
+    {
+        var response = CreateResponse(responseKey, token, false);
+        response["Reason"] = reason;
+        return response;
+    }
+
+    private static JObject CreateFailure<T>(string responseKey, JToken token, WorkstationOperationResult<T> result)
+    {
+        var response = CreateFailure(responseKey, token, result.Reason ?? Reasons.INTERNAL);
+        if (result.ValidationErrors.Count > 0)
+        {
+            response["ValidationErrors"] = new JArray(result.ValidationErrors.Select(error => error.ToJson()));
+        }
+
+        if (result.ConflictByName is not null)
+        {
+            response["ConflictByName"] = result.ConflictByName;
+        }
+
+        return response;
+    }
+
+    /// <summary>A payload that does not fit the contract (wrong type, missing id); the key is the generic EMT key.</summary>
+    private static JObject CreateInvalidPayload(string responseKey, JToken token, string field)
+    {
+        var response = CreateFailure(responseKey, token, Reasons.VALIDATION_FAILED);
+        response["ValidationErrors"] = new JArray(new ValidationError(field, ValidationKeys.INVALID).ToJson());
+        return response;
+    }
+}

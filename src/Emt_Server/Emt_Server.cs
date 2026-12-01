@@ -261,6 +261,8 @@ public class EmtServer
             return false;
         }
 
+        _ = Workstations.WorkstationModule.TryStart(ilp, FsClient, permissions, Config, translations, clock);
+
         return true;
     }
 

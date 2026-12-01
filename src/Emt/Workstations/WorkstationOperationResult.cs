@@ -1,0 +1,24 @@
+using FSDEV.MOD.Emt.Emt.Validation;
+
+namespace FSDEV.MOD.Emt.Emt.Workstations;
+
+/// <summary>
+/// Result of a workstation operation: a value, or a Reason (07 §3.3) with optional ValidationErrors and ConflictByName.
+/// Unlike the EMT OperationResult a Reason other than ValidationFailed can carry field errors (CodeExists → WORKSTATION_CODE_EXISTS).
+/// </summary>
+public sealed class WorkstationOperationResult<T>
+{
+    public bool Successful => Reason is null;
+    public string? Reason { get; private init; }
+    public T? Value { get; private init; }
+    public IReadOnlyList<ValidationError> ValidationErrors { get; private init; } = [];
+    public string? ConflictByName { get; private init; }
+
+    public static WorkstationOperationResult<T> Ok(T value) => new() { Value = value };
+
+    public static WorkstationOperationResult<T> Fail(string reason, params ValidationError[] errors) => new() { Reason = reason, ValidationErrors = errors };
+
+    public static WorkstationOperationResult<T> Invalid(IReadOnlyList<ValidationError> errors) => new() { Reason = WorkstationConstants.Reasons.VALIDATION_FAILED, ValidationErrors = errors };
+
+    public static WorkstationOperationResult<T> Conflicted(string byName) => new() { Reason = WorkstationConstants.Reasons.CONFLICT, ConflictByName = byName };
+}

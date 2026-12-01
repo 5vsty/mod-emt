@@ -4,6 +4,7 @@ using FSDEV.ILP.Intralogistikplattform.SystemState.Client;
 using FSDEV.ILP.Intralogistikplattform.SystemState.States;
 using FSDEV.ILP.Intralogistikplattform.SystemState.States.CollectionStates;
 using FSDEV.ILP.Intralogistikplattform.SystemState.States.PrimitiveStates;
+using FSDEV.MOD.Emt.Emt.Workstations;
 using System.Collections.Immutable;
 using Constants = FSDEV.MOD.Emt.Emt.Constants;
 using UserManagerClient = FSDEV.MOD.UserManager.UserManager_Client.UserManager_Client;
@@ -18,6 +19,23 @@ public class IlpPermissionSource : IPermissionSource
 {
     private const string LOG_PREFIX = $"[{nameof(IlpPermissionSource)}]";
     private const string PERMISSIONS = "Permissions";
+
+    /// <summary>
+    /// The scope every permission is read from (FEATURE-2026-002, 05 ADR-007): the workstation permissions have their own scope,
+    /// every other permission (the three EMT permissions) is read from the EMT scope as before.
+    /// </summary>
+    public static readonly IReadOnlyDictionary<string, string> PermissionScopes = new Dictionary<string, string>
+    {
+        [Constants.Permissions.REPORT_ERRORS] = Constants.Permissions.SCOPE_ID,
+        [Constants.Permissions.MANAGE_ERRORS] = Constants.Permissions.SCOPE_ID,
+        [Constants.Permissions.MANAGE_CATALOG] = Constants.Permissions.SCOPE_ID,
+        [WorkstationConstants.Permissions.READ] = WorkstationConstants.Permissions.SCOPE_ID,
+        [WorkstationConstants.Permissions.CREATE] = WorkstationConstants.Permissions.SCOPE_ID,
+        [WorkstationConstants.Permissions.EDIT] = WorkstationConstants.Permissions.SCOPE_ID,
+        [WorkstationConstants.Permissions.DELETE] = WorkstationConstants.Permissions.SCOPE_ID,
+    };
+
+    public static string GetScopeOf(string permission) => PermissionScopes.TryGetValue(permission, out var scope) ? scope : Constants.Permissions.SCOPE_ID;
 
     private readonly IClientController Ilp;
     private readonly object ClientLock = new();
@@ -121,7 +139,7 @@ public class IlpPermissionSource : IPermissionSource
             foreach (var (permissionName, permissionState) in permissions)
             {
                 if (permissionState is not DictionaryState<StringState, IBaseState> byScope
-                    || !byScope.TryGetValue(new StringState(Constants.Permissions.SCOPE_ID), out var membersState)
+                    || !byScope.TryGetValue(new StringState(GetScopeOf(permissionName.Value)), out var membersState)
                     || membersState is not ListState<IBaseState> members)
                 {
                     continue;
