@@ -16,12 +16,8 @@ public class WorkstationListTable : IWorkstationObserver
     private const string LOG_PREFIX = $"[{nameof(WorkstationListTable)}]";
 
     public const string CODE = "Code";
-    public const string NAME = "Name";
-    public const string TYPE_ID = "TypeId";
     public const string HALL_FLOOR = "HallFloor";
     public const string HALL = "Hall";
-    public const string PLACED = "Placed";
-    public const string STATUS = "Status";
     public const string ACTIVE = "Active";
     public const string POS_HALL = "PosHall";
     public const string POS_FLOOR = "PosFloor";
@@ -38,16 +34,12 @@ public class WorkstationListTable : IWorkstationObserver
         Config = config;
     }
 
-    /// <summary>No CSV export (BR-24): no column is used for CSV. Only code and name are searched as full text.</summary>
+    /// <summary>No CSV export (BR-24): no column is used for CSV. Only the code is searched as full text.</summary>
     public static List<ColumnDefinitionAttribute> GetColumns() =>
     [
         new(false, CODE),
-        new(false, NAME),
-        new(false, TYPE_ID, true),
         new(false, HALL_FLOOR, true),
         new(false, HALL, true),
-        new(false, PLACED, true),
-        new(false, STATUS, true),
         new(false, ACTIVE, true),
         new(false, POS_HALL, true),
         new(false, POS_FLOOR, true),
@@ -58,9 +50,8 @@ public class WorkstationListTable : IWorkstationObserver
     ];
 
     /// <summary>
-    /// One row. Without a position HallFloor, Hall and PosHall are "" and the numeric Pos* columns are 0 (one type per column for sorting);
-    /// the frontend uses Placed to tell them apart.
-    /// Placed and Active are the strings "True"/"False": the AMF multiselect offers the values as value.ToString() and the frontend sends
+    /// One row. Without a position HallFloor, Hall and PosHall are "" and the numeric Pos* columns are 0 (one type per column for sorting).
+    /// Active is the string "True"/"False": the AMF multiselect offers the values as value.ToString() and the frontend sends
     /// those strings back, which only match string cells (ConcreteValuesFilter); WorkstationManager.vue relies on it.
     /// </summary>
     public static Dictionary<string, object> ToRow(WorkstationRecord workstation, WorkstationConfig config)
@@ -69,12 +60,8 @@ public class WorkstationListTable : IWorkstationObserver
         return new()
         {
             [CODE] = workstation.Code,
-            [NAME] = workstation.Name,
-            [TYPE_ID] = workstation.TypeId,
             [HALL_FLOOR] = config.GetHallFloorLabel(position),
             [HALL] = config.GetHallLabel(position),
-            [PLACED] = ToFilterText(position is not null),
-            [STATUS] = workstation.Status.ToWire(),
             [ACTIVE] = ToFilterText(workstation.Active),
             [POS_HALL] = position?.Hall ?? string.Empty,
             [POS_FLOOR] = position?.Floor ?? 0,

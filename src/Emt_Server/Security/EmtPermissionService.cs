@@ -18,6 +18,27 @@ public interface IPermissionSource
     bool TryGetGroupMembers(Guid groupId, out IReadOnlyCollection<Guid> members);
 
     bool TryGetUsers(out IReadOnlyList<EmtUser> users);
+
+    /// <summary>One user. The default looks the user up in <see cref="TryGetUsers"/>; a source can read the single user instead.</summary>
+    bool TryGetUser(Guid userId, out EmtUser user)
+    {
+        user = default;
+        if (!TryGetUsers(out var users))
+        {
+            return false;
+        }
+
+        foreach (var candidate in users)
+        {
+            if (candidate.UserId == userId)
+            {
+                user = candidate;
+                return true;
+            }
+        }
+
+        return false;
+    }
 }
 
 /// <summary>
@@ -82,24 +103,29 @@ public class EmtPermissionService
         return result.ToList();
     }
 
+    /// <summary>The name of one user; false when the user is unknown, UserManager is not available or the user has no name.</summary>
     public bool TryGetDisplayName(Guid userId, out string displayName)
     {
         displayName = string.Empty;
-        if (!Source.TryGetUsers(out var users))
+        if (userId == Guid.Empty || !Source.TryGetUser(userId, out var user) || string.IsNullOrWhiteSpace(user.DisplayName))
         {
             return false;
         }
 
-        foreach (var user in users)
+        displayName = user.DisplayName;
+        return true;
+    }
+
+    /// <summary>Every user of UserManager, sorted by name; empty when UserManager is not available.</summary>
+    public List<EmtUser> GetAllUsers()
+    {
+        if (!Source.TryGetUsers(out var users))
         {
-            if (user.UserId == userId)
-            {
-                displayName = user.DisplayName;
-                return true;
-            }
+            Logging.Log(LogLevel.Warning, $"{LOG_PREFIX} The users of UserManager are not available");
+            return [];
         }
 
-        return false;
+        return users.OrderBy(user => user.DisplayName, StringComparer.CurrentCultureIgnoreCase).ToList();
     }
 
     public List<EmtUser> GetUsersWithPermissionDetails(string permission)

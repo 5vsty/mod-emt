@@ -15,20 +15,18 @@ public sealed class WorkstationRecord
     /// <summary><see cref="CodeNormalizer.ToKey"/> of <see cref="Code"/>, unique per site.</summary>
     public string CodeKey { get; init; } = string.Empty;
 
-    public string Name { get; set; } = string.Empty;
-
-    /// <summary>"" = no type, otherwise one of Workstation.Types[].Id.</summary>
-    public string TypeId { get; set; } = string.Empty;
-
-    public WorkstationStatus Status { get; set; } = WorkstationStatus.Running;
     public bool Active { get; set; } = true;
 
     /// <summary>null = not placed on the drawing.</summary>
     public WorkstationPosition? Position { get; set; }
 
     public string Description { get; set; } = string.Empty;
-    public string Responsible { get; set; } = string.Empty;
-    public string Notes { get; set; } = string.Empty;
+
+    /// <summary>Ids of the catalog error codes used at this workstation (no duplicates).</summary>
+    public List<Guid> ErrorCodeIds { get; set; } = [];
+
+    /// <summary>The user currently working at this workstation; null = nobody.</summary>
+    public Guid? CurrentUserId { get; set; }
 
     public Guid CreatedBy { get; init; }
     public string CreatedByName { get; init; } = string.Empty;
@@ -50,14 +48,11 @@ public sealed class WorkstationRecord
         Id = Id,
         Code = Code,
         CodeKey = CodeKey,
-        Name = Name,
-        TypeId = TypeId,
-        Status = Status,
         Active = Active,
         Position = Position,
         Description = Description,
-        Responsible = Responsible,
-        Notes = Notes,
+        ErrorCodeIds = [.. ErrorCodeIds],
+        CurrentUserId = CurrentUserId,
         CreatedBy = CreatedBy,
         CreatedByName = CreatedByName,
         CreatedAt = CreatedAt,
@@ -74,9 +69,6 @@ public sealed class WorkstationRecord
     {
         ["Id"] = Id.ToString(),
         [WorkstationConstants.Fields.CODE] = Code,
-        [WorkstationConstants.Fields.NAME] = Name,
-        [WorkstationConstants.Fields.TYPE_ID] = TypeId,
-        [WorkstationConstants.Fields.STATUS] = Status.ToWire(),
         [WorkstationConstants.Fields.ACTIVE] = Active,
         [WorkstationConstants.Fields.POSITION] = Position?.ToJson() ?? (JToken)JValue.CreateNull(),
         ["HallLabel"] = config.GetHallLabel(Position),
@@ -84,19 +76,30 @@ public sealed class WorkstationRecord
         ["Version"] = Version,
     };
 
-    /// <summary>WorkstationDetail (07 §3.2): the summary plus the details and the audit.</summary>
-    public JObject ToDetailJson(WorkstationConfig config)
+    /// <summary>WorkstationDetail (07 §3.2): the summary plus the details, the error codes, the current user and the audit.</summary>
+    /// <param name="resolveName">
+    /// The current display name of a user, null when unknown. The names are looked up when the detail is read, so a renamed user and
+    /// records written while UserManager could not tell the name show the right name; the stored name is only the fallback.
+    /// </param>
+    public JObject ToDetailJson(WorkstationConfig config, Func<Guid, string?>? resolveName = null)
     {
+        string NameOf(Guid userId, string storedName) =>
+            resolveName?.Invoke(userId) is { Length: > 0 } name ? name : IsIdText(storedName, userId) ? string.Empty : storedName;
+
         var json = ToSummaryJson(config);
         json[WorkstationConstants.Fields.DESCRIPTION] = Description;
-        json[WorkstationConstants.Fields.RESPONSIBLE] = Responsible;
-        json[WorkstationConstants.Fields.NOTES] = Notes;
+        json[WorkstationConstants.Fields.ERROR_CODE_IDS] = new JArray(ErrorCodeIds.Select(id => id.ToString()));
+        json[WorkstationConstants.Fields.CURRENT_USER_ID] = CurrentUserId is Guid currentUser ? new JValue(currentUser.ToString()) : JValue.CreateNull();
+        json[WorkstationConstants.Fields.CURRENT_USER_NAME] = CurrentUserId is Guid current ? NameOf(current, string.Empty) : string.Empty;
         json["CreatedBy"] = CreatedBy.ToString();
-        json["CreatedByName"] = CreatedByName;
+        json["CreatedByName"] = NameOf(CreatedBy, CreatedByName);
         json["CreatedAt"] = CreatedAt;
         json["ChangedBy"] = ChangedBy.ToString();
-        json["ChangedByName"] = ChangedByName;
+        json["ChangedByName"] = NameOf(ChangedBy, ChangedByName);
         json["ChangedAt"] = ChangedAt;
         return json;
     }
+
+    /// <summary>Older versions stored the user id as the name when UserManager did not know the user; that is no name.</summary>
+    private static bool IsIdText(string storedName, Guid userId) => Guid.TryParse(storedName, out var stored) && stored == userId;
 }

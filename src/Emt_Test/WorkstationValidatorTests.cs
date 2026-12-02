@@ -8,12 +8,10 @@ namespace FSDEV.MOD.Emt.Emt_Test;
 [TestClass]
 public class WorkstationValidatorTests
 {
-    private static readonly WorkstationConfig Config = WorkstationConfig.TryParse(WorkstationTestEnvironment.ConfigJson());
-
-    private static WorkstationInput Valid => new() { Code = "WS-PICK-01", Name = "Picking 1", TypeId = "", Status = "Running", Active = true };
+    private static WorkstationInput Valid => new() { Code = "WS-PICK-01", Active = true };
 
     private static List<string> KeysOf(WorkstationInput input, bool validateCode = true) =>
-        WorkstationValidator.Validate(input, Config, validateCode).Select(error => error.MessageKey).ToList();
+        WorkstationValidator.Validate(input, validateCode).Select(error => error.MessageKey).ToList();
 
     [TestMethod]
     public void UT_VAL_01_A_code_that_differs_only_in_case_and_spaces_exists_already()
@@ -21,7 +19,7 @@ public class WorkstationValidatorTests
         var env = new WorkstationTestEnvironment();
         env.Create("WS-PICK-01");
 
-        var result = env.Service.Create(WorkstationTestEnvironment.Mgr1, "r2", new WorkstationInput { Code = "ws-pick-01 ", Name = "Picking" });
+        var result = env.Service.Create(WorkstationTestEnvironment.Mgr1, "r2", new WorkstationInput { Code = "ws-pick-01 " });
 
         Assert.AreEqual(Reasons.CODE_EXISTS, result.Reason);
         Assert.AreEqual(Keys.CODE_EXISTS, result.ValidationErrors.Single().MessageKey);
@@ -30,13 +28,11 @@ public class WorkstationValidatorTests
     }
 
     [TestMethod]
-    public void UT_VAL_02_Only_a_code_gives_exactly_one_error_name_required_and_nothing_about_a_location()
+    public void UT_VAL_02_A_code_alone_is_valid_and_nothing_is_said_about_a_location()
     {
-        var errors = WorkstationValidator.Validate(new WorkstationInput { Code = "WS-X-01", Status = "Running" }, Config, true);
+        var errors = WorkstationValidator.Validate(new WorkstationInput { Code = "WS-X-01" }, true);
 
-        Assert.AreEqual(1, errors.Count);
-        Assert.AreEqual("Name", errors[0].Field);
-        Assert.AreEqual(Keys.NAME_REQUIRED, errors[0].MessageKey);
+        Assert.AreEqual(0, errors.Count);
     }
 
     [TestMethod]
@@ -53,46 +49,18 @@ public class WorkstationValidatorTests
     }
 
     [TestMethod]
-    public void UT_VAL_04_Name_type_and_text_lengths_are_checked()
+    public void UT_VAL_04_Text_lengths_are_checked()
     {
-        CollectionAssert.AreEqual(new[] { Keys.NAME_REQUIRED }, KeysOf(Valid with { Name = "   " }));
-        CollectionAssert.AreEqual(new[] { Keys.NAME_TOO_LONG }, KeysOf(Valid with { Name = new string('n', 101) }));
-        Assert.AreEqual(0, KeysOf(Valid with { Name = new string('n', 100) }).Count);
-        CollectionAssert.AreEqual(new[] { Keys.TYPE_INVALID }, KeysOf(Valid with { TypeId = "UNKNOWN" }));
-        Assert.AreEqual(0, KeysOf(Valid with { TypeId = "PICKING" }).Count);
         CollectionAssert.AreEqual(new[] { Keys.DESCRIPTION_TOO_LONG }, KeysOf(Valid with { Description = new string('d', 1001) }));
-        CollectionAssert.AreEqual(new[] { Keys.RESPONSIBLE_TOO_LONG }, KeysOf(Valid with { Responsible = new string('r', 101) }));
-        CollectionAssert.AreEqual(new[] { Keys.NOTES_TOO_LONG }, KeysOf(Valid with { Notes = new string('n', 2001) }));
-        Assert.AreEqual(0, KeysOf(Valid with { Description = new string('d', 1000), Responsible = new string('r', 100), Notes = new string('n', 2000) }).Count);
+        Assert.AreEqual(0, KeysOf(Valid with { Description = new string('d', 1000) }).Count);
     }
 
     [TestMethod]
-    public void UT_VAL_05_A_type_the_site_removed_can_be_kept_on_update_but_not_chosen()
-    {
-        Assert.AreEqual(0, WorkstationValidator.Validate(Valid with { TypeId = "OLD" }, Config, false, unchangedTypeId: "OLD").Count);
-        Assert.AreEqual(Keys.TYPE_INVALID, WorkstationValidator.Validate(Valid with { TypeId = "OLD" }, Config, false, unchangedTypeId: "PICKING").Single().MessageKey);
-    }
-
-    [TestMethod]
-    public void UT_VAL_06_Only_the_three_statuses_are_accepted()
-    {
-        foreach (var status in new[] { "Running", "Stopped", "Maintenance" })
-        {
-            Assert.AreEqual(0, KeysOf(Valid with { Status = status }).Count, status);
-        }
-
-        foreach (var status in new[] { "running", "Paused", "", "1" })
-        {
-            CollectionAssert.AreEqual(new[] { Keys.STATUS_INVALID }, KeysOf(Valid with { Status = status }), status);
-        }
-    }
-
-    [TestMethod]
-    public void UT_VAL_07_Create_with_code_and_name_only_succeeds_without_position()
+    public void UT_VAL_07_Create_with_the_code_only_succeeds_without_position()
     {
         var env = new WorkstationTestEnvironment();
 
-        var result = env.Service.Create(WorkstationTestEnvironment.Mgr1, "r1", new WorkstationInput { Code = "WS-PICK-11", Name = "Picking 11" });
+        var result = env.Service.Create(WorkstationTestEnvironment.Mgr1, "r1", new WorkstationInput { Code = "WS-PICK-11" });
 
         Assert.IsTrue(result.Successful, result.Reason);
         Assert.AreEqual(0, result.ValidationErrors.Count);
@@ -171,12 +139,12 @@ public class WorkstationValidatorTests
     {
         var env = new WorkstationTestEnvironment();
 
-        var response = env.SendSingle(WorkstationTestEnvironment.Mgr1, WorkstationTestEnvironment.Request(WorkstationConstants.Requests.CREATE, "r1", ("Code", "WS-X-01")));
+        var response = env.SendSingle(WorkstationTestEnvironment.Mgr1, WorkstationTestEnvironment.Request(WorkstationConstants.Requests.CREATE, "r1", ("Code", "WS X/01")));
 
         Assert.IsFalse(response["Successful"]!.Value<bool>());
         Assert.AreEqual(Reasons.VALIDATION_FAILED, response["Reason"]!.Value<string>());
         var error = (JObject)((JArray)response["ValidationErrors"]!).Single();
-        Assert.AreEqual("Name", error["Field"]!.Value<string>());
-        Assert.AreEqual(Keys.NAME_REQUIRED, error["MessageKey"]!.Value<string>());
+        Assert.AreEqual("Code", error["Field"]!.Value<string>());
+        Assert.AreEqual(Keys.CODE_FORMAT, error["MessageKey"]!.Value<string>());
     }
 }

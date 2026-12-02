@@ -2,6 +2,7 @@ using FSDEV.FES.Server.Client;
 using FSDEV.FES.Server.Client.Sessions;
 using FSDEV.MOD.Emt.Emt.Workstations;
 using FSDEV.MOD.Emt.Emt_Server;
+using FSDEV.MOD.Emt.Emt_Server.Catalog;
 using FSDEV.MOD.Emt.Emt_Server.Security;
 using FSDEV.MOD.Emt.Emt_Server.Workstations;
 using Newtonsoft.Json.Linq;
@@ -85,8 +86,6 @@ internal class WorkstationTestEnvironment
         {
           "Workstation": {
             "Enabled": {{(enabled ? "true" : "false")}},
-            "Types": [ { "Id": "PICKING", "Name": { "de": "Kommissionierung", "en": "Picking" }, "Icon": "" },
-                       { "Id": "QUALITAETSPRUEFUNG", "Name": { "en": "Quality check" }, "Icon": "" } ],
             "HallLabels": { "Halle101": "Hall 1", "Halle102": "Hall 2" },
             "FloorLabels": { "Halle101": { "0": "EG" }, "Halle102": { "1": "OG" } }
           }
@@ -102,8 +101,10 @@ internal class WorkstationTestEnvironment
     public RecordingWorkstationSender Sender { get; } = new();
     public WorkstationSubscriberRegistry Subscribers { get; } = new();
     public WorkstationConfig Config { get; } = WorkstationConfig.TryParse(ConfigJson());
+    public FakeCatalogStorage CatalogStorage { get; } = new();
 
     public EmtPermissionService Permissions { get; private set; } = null!;
+    public CatalogStore Catalog { get; private set; } = null!;
     public WorkstationIndex Index { get; private set; } = null!;
     public WorkstationService Service { get; private set; } = null!;
     public WorkstationPushService Push { get; private set; } = null!;
@@ -148,16 +149,18 @@ internal class WorkstationTestEnvironment
         Index = new WorkstationIndex();
         Assert.IsTrue(Store.TryLoadAll(out var records));
         Index.Load(records);
-        Service = new WorkstationService(Store, Index, Permissions, Config, Clock);
+        Catalog = new CatalogStore(CatalogStorage, () => true, _ => false);
+        Assert.IsTrue(Catalog.Initialize(Clock.UtcNowMs));
+        Service = new WorkstationService(Store, Index, Permissions, Config, Clock, Catalog);
         Push = new WorkstationPushService(Sender, Subscribers, Service.CanRead, Config);
         Service.AddObserver(Push);
         Service.AddObserver(new DelegateObserver((id, workstation, type) => Changes.Add((id, workstation, type))));
         Handler = new WorkstationMessageHandler(Service, Permissions, Subscribers, Config);
     }
 
-    public WorkstationRecord Create(string code, string name = "Picking", WorkstationPosition? position = null, Guid? user = null, string? typeId = null)
+    public WorkstationRecord Create(string code, string description = "Picking", WorkstationPosition? position = null, Guid? user = null)
     {
-        var result = Service.Create(user ?? Mgr1, Guid.NewGuid().ToString(), new WorkstationInput { Code = code, Name = name, Position = position, PositionSent = position is not null, TypeId = typeId });
+        var result = Service.Create(user ?? Mgr1, Guid.NewGuid().ToString(), new WorkstationInput { Code = code, Description = description, Position = position, PositionSent = position is not null });
         Assert.IsTrue(result.Successful, result.Reason);
         return result.Value!.Workstation;
     }
@@ -200,10 +203,10 @@ internal class DelegateObserver(Action<Guid, WorkstationRecord?, WorkstationChan
 [TestClass]
 public class WorkstationServiceTests
 {
-    private static WorkstationInput Input(string? code = "WS-PICK-07", string? name = "Picking 7") => new() { Code = code, Name = name };
+    private static WorkstationInput Input(string? code = "WS-PICK-07") => new() { Code = code };
 
     [TestMethod]
-    public void UT_WS_01_Create_defaults_to_running_and_active_without_type()
+    public void UT_WS_01_Create_defaults_to_active()
     {
         var env = new WorkstationTestEnvironment();
 
@@ -211,9 +214,7 @@ public class WorkstationServiceTests
 
         Assert.IsTrue(result.Successful, result.Reason);
         var workstation = result.Value!.Workstation;
-        Assert.AreEqual(WorkstationStatus.Running, workstation.Status);
         Assert.IsTrue(workstation.Active);
-        Assert.AreEqual(string.Empty, workstation.TypeId);
         Assert.IsFalse(result.Value.Duplicate);
     }
 
@@ -222,7 +223,7 @@ public class WorkstationServiceTests
     {
         var env = new WorkstationTestEnvironment();
 
-        var result = env.Service.Create(WorkstationTestEnvironment.Mgr1, "r1", Input() with { TypeId = "PICKING", Description = "Ca sáng" });
+        var result = env.Service.Create(WorkstationTestEnvironment.Mgr1, "r1", Input() with { Description = "Ca sáng" });
 
         Assert.IsTrue(result.Successful, result.Reason);
         var workstation = result.Value!.Workstation;
@@ -239,22 +240,22 @@ public class WorkstationServiceTests
     }
 
     [TestMethod]
-    public void UT_WS_03_Update_changes_the_name_and_the_last_editor()
+    public void UT_WS_03_Update_changes_the_description_and_the_last_editor()
     {
         var env = new WorkstationTestEnvironment();
         var created = env.Create("WS-PICK-01", "Picking 1");
         env.Clock.UtcNowMs += 60_000;
 
-        var result = env.Service.Update(WorkstationTestEnvironment.Mgr2, "u1", created.Id, created.Version, new WorkstationInput { Name = "Picking 1 – Nord" });
+        var result = env.Service.Update(WorkstationTestEnvironment.Mgr2, "u1", created.Id, created.Version, new WorkstationInput { Description = "Picking 1 – Nord" });
 
         Assert.IsTrue(result.Successful, result.Reason);
-        Assert.AreEqual("Picking 1 – Nord", result.Value!.Name);
+        Assert.AreEqual("Picking 1 – Nord", result.Value!.Description);
         Assert.AreEqual("mgr2", result.Value.ChangedByName);
         Assert.AreEqual(WorkstationTestEnvironment.Mgr2, result.Value.ChangedBy);
         Assert.AreEqual(env.Clock.UtcNowMs, result.Value.ChangedAt);
         Assert.AreEqual("mgr1", result.Value.CreatedByName, "the creation audit does not change");
         Assert.AreEqual(2L, result.Value.Version);
-        Assert.IsTrue(env.Service.Get(WorkstationTestEnvironment.View1, created.Id).Value!.Name.EndsWith("Nord"));
+        Assert.IsTrue(env.Service.Get(WorkstationTestEnvironment.View1, created.Id).Value!.Description.EndsWith("Nord"));
     }
 
     [TestMethod]
@@ -263,11 +264,11 @@ public class WorkstationServiceTests
         var env = new WorkstationTestEnvironment();
         var created = env.Create("WS-PICK-01");
 
-        var changed = env.Service.Update(WorkstationTestEnvironment.Mgr1, "u1", created.Id, created.Version, new WorkstationInput { Code = "WS-PICK-99", Name = "x" });
+        var changed = env.Service.Update(WorkstationTestEnvironment.Mgr1, "u1", created.Id, created.Version, new WorkstationInput { Code = "WS-PICK-99", Description = "x" });
         Assert.AreEqual(Reasons.CODE_IMMUTABLE, changed.Reason);
         Assert.AreEqual("WS-PICK-01", env.Index.GetAll().Single().Code);
 
-        var same = env.Service.Update(WorkstationTestEnvironment.Mgr1, "u2", created.Id, created.Version, new WorkstationInput { Code = "WS-PICK-01", Name = "x" });
+        var same = env.Service.Update(WorkstationTestEnvironment.Mgr1, "u2", created.Id, created.Version, new WorkstationInput { Code = "WS-PICK-01", Description = "x" });
         Assert.IsTrue(same.Successful, "sending the unchanged code is allowed");
     }
 
@@ -277,13 +278,12 @@ public class WorkstationServiceTests
         var env = new WorkstationTestEnvironment();
         var created = env.Create("WS-QC-03", "QC 3");
 
-        var result = env.Service.Update(WorkstationTestEnvironment.Mgr1, "u1", created.Id, 1, new WorkstationInput { Position = WorkstationTestEnvironment.Hall2Og, PositionSent = true, Status = "Maintenance" });
+        var result = env.Service.Update(WorkstationTestEnvironment.Mgr1, "u1", created.Id, 1, new WorkstationInput { Position = WorkstationTestEnvironment.Hall2Og, PositionSent = true });
 
         Assert.IsTrue(result.Successful, result.Reason);
         env.Build();
         var reloaded = env.Service.Get(WorkstationTestEnvironment.View1, created.Id).Value!;
         Assert.AreEqual(WorkstationTestEnvironment.Hall2Og, reloaded.Position);
-        Assert.AreEqual(WorkstationStatus.Maintenance, reloaded.Status);
         var json = reloaded.ToSummaryJson(env.Config);
         Assert.AreEqual("Hall 2", json["HallLabel"]!.Value<string>());
         Assert.AreEqual("OG", json["FloorLabel"]!.Value<string>());
@@ -315,7 +315,7 @@ public class WorkstationServiceTests
         var env = new WorkstationTestEnvironment();
         var created = env.Create("WS-PICK-01", position: WorkstationTestEnvironment.Hall1Eg);
 
-        var result = env.Service.Update(WorkstationTestEnvironment.Mgr1, "u1", created.Id, 1, new WorkstationInput { Name = "renamed" });
+        var result = env.Service.Update(WorkstationTestEnvironment.Mgr1, "u1", created.Id, 1, new WorkstationInput { Description = "renamed" });
 
         Assert.AreEqual(WorkstationTestEnvironment.Hall1Eg, result.Value!.Position);
     }
@@ -333,7 +333,7 @@ public class WorkstationServiceTests
         var on = env.Service.Update(WorkstationTestEnvironment.Mgr1, "u2", created.Id, 2, new WorkstationInput { Active = true });
         Assert.IsTrue(on.Value!.Active);
         Assert.AreEqual(WorkstationTestEnvironment.Hall1Eg, on.Value.Position);
-        Assert.AreEqual(created.Status, on.Value.Status);
+        Assert.AreEqual(created.Description, on.Value.Description);
     }
 
     [TestMethod]
@@ -358,12 +358,10 @@ public class WorkstationServiceTests
         var env = new WorkstationTestEnvironment();
         var created = env.Create("WS-PICK-01");
 
-        var result = env.Service.Update(WorkstationTestEnvironment.Mgr1, "u1", created.Id, 1, new WorkstationInput { Responsible = "Team WE – Schicht A", Notes = "Scanner ở ngăn trái", Description = "Ca sáng" });
+        var result = env.Service.Update(WorkstationTestEnvironment.Mgr1, "u1", created.Id, 1, new WorkstationInput { Description = "Ca sáng" });
         Assert.IsTrue(result.Successful);
 
         var detail = env.Service.Get(WorkstationTestEnvironment.View1, created.Id).Value!.ToDetailJson(env.Config);
-        Assert.AreEqual("Team WE – Schicht A", detail["Responsible"]!.Value<string>());
-        Assert.AreEqual("Scanner ở ngăn trái", detail["Notes"]!.Value<string>());
         Assert.AreEqual("Ca sáng", detail["Description"]!.Value<string>());
     }
 
@@ -374,7 +372,7 @@ public class WorkstationServiceTests
         var created = env.Create("WS-PICK-01");
 
         var response = env.SendSingle(WorkstationTestEnvironment.Mgr2, WorkstationTestEnvironment.Request(WorkstationConstants.Requests.UPDATE, "u1",
-            ("WorkstationId", created.Id.ToString()), ("ExpectedVersion", 1), ("Name", "x"), ("ChangedBy", WorkstationTestEnvironment.Mgr1.ToString()), ("ChangedByName", "mgr1")));
+            ("WorkstationId", created.Id.ToString()), ("ExpectedVersion", 1), ("Description", "x"), ("ChangedBy", WorkstationTestEnvironment.Mgr1.ToString()), ("ChangedByName", "mgr1")));
 
         Assert.IsTrue(response["Successful"]!.Value<bool>(), response.ToString());
         Assert.AreEqual("mgr2", response["Workstation"]!["ChangedByName"]!.Value<string>());
@@ -389,7 +387,7 @@ public class WorkstationServiceTests
         Assert.IsTrue(env.Service.Delete(WorkstationTestEnvironment.Mgr1, created.Id).Successful);
 
         Assert.AreEqual(Reasons.NOT_FOUND, env.Service.Get(WorkstationTestEnvironment.View1, created.Id).Reason);
-        Assert.AreEqual(Reasons.NOT_FOUND, env.Service.Update(WorkstationTestEnvironment.Mgr2, "u1", created.Id, 1, new WorkstationInput { Name = "x" }).Reason);
+        Assert.AreEqual(Reasons.NOT_FOUND, env.Service.Update(WorkstationTestEnvironment.Mgr2, "u1", created.Id, 1, new WorkstationInput { Description = "x" }).Reason);
         Assert.AreEqual(WorkstationChangeType.Deleted, env.Changes.Last().Type);
         Assert.IsNull(env.Changes.Last().Workstation);
     }
@@ -406,14 +404,14 @@ public class WorkstationServiceTests
     }
 
     [TestMethod]
-    public void UT_WS_13b_Create_and_update_work_with_code_and_name_only_when_the_site_has_no_drawing()
+    public void UT_WS_13b_Create_and_update_work_with_the_code_only_when_the_site_has_no_drawing()
     {
         var env = new WorkstationTestEnvironment();
 
-        var created = env.Service.Create(WorkstationTestEnvironment.Mgr1, "r1", new WorkstationInput { Code = "WS-PICK-11", Name = "Picking 11" });
+        var created = env.Service.Create(WorkstationTestEnvironment.Mgr1, "r1", new WorkstationInput { Code = "WS-PICK-11" });
         Assert.IsTrue(created.Successful, created.Reason);
 
-        var updated = env.Service.Update(WorkstationTestEnvironment.Mgr1, "u1", created.Value!.Workstation.Id, 1, new WorkstationInput { Name = "Picking 11b" });
+        var updated = env.Service.Update(WorkstationTestEnvironment.Mgr1, "u1", created.Value!.Workstation.Id, 1, new WorkstationInput { Description = "Picking 11b" });
         Assert.IsTrue(updated.Successful, updated.Reason);
         Assert.IsNull(updated.Value!.Position);
     }
@@ -444,11 +442,11 @@ public class WorkstationServiceTests
         env.Store.FailWrites = true;
 
         Assert.AreEqual(Reasons.UNAVAILABLE, env.Service.Create(WorkstationTestEnvironment.Mgr1, "r2", Input("WS-PICK-02")).Reason);
-        Assert.AreEqual(Reasons.UNAVAILABLE, env.Service.Update(WorkstationTestEnvironment.Mgr1, "u1", created.Id, 1, new WorkstationInput { Name = "x" }).Reason);
+        Assert.AreEqual(Reasons.UNAVAILABLE, env.Service.Update(WorkstationTestEnvironment.Mgr1, "u1", created.Id, 1, new WorkstationInput { Description = "x" }).Reason);
         Assert.AreEqual(Reasons.UNAVAILABLE, env.Service.Delete(WorkstationTestEnvironment.Mgr1, created.Id).Reason);
 
         Assert.AreEqual(1, env.Index.Count);
-        Assert.AreEqual("Picking", env.Index.GetAll().Single().Name);
+        Assert.AreEqual("Picking", env.Index.GetAll().Single().Description);
         Assert.AreEqual(1L, env.Index.GetAll().Single().Version);
         Assert.AreEqual(changesBefore, env.Changes.Count, "nothing is pushed");
     }
@@ -461,13 +459,13 @@ public class WorkstationServiceTests
         var env = new WorkstationTestEnvironment();
         var created = env.Create("WS-PICK-01");
 
-        var first = env.Service.Update(WorkstationTestEnvironment.Mgr1, "u-mgr1", created.Id, 1, new WorkstationInput { Name = "A" });
-        var second = env.Service.Update(WorkstationTestEnvironment.Mgr2, "u-mgr2", created.Id, 1, new WorkstationInput { Name = "B" });
+        var first = env.Service.Update(WorkstationTestEnvironment.Mgr1, "u-mgr1", created.Id, 1, new WorkstationInput { Description = "A" });
+        var second = env.Service.Update(WorkstationTestEnvironment.Mgr2, "u-mgr2", created.Id, 1, new WorkstationInput { Description = "B" });
 
         Assert.IsTrue(first.Successful);
         Assert.AreEqual(Reasons.CONFLICT, second.Reason);
         Assert.AreEqual("mgr1", second.ConflictByName);
-        Assert.AreEqual("A", env.Index.GetAll().Single().Name);
+        Assert.AreEqual("A", env.Index.GetAll().Single().Description);
     }
 
     [TestMethod]
@@ -476,7 +474,7 @@ public class WorkstationServiceTests
         var env = new WorkstationTestEnvironment();
         var created = env.Create("WS-PICK-01");
 
-        var results = Enumerable.Range(0, 8).AsParallel().Select(i => env.Service.Update(WorkstationTestEnvironment.Mgr1, $"u{i}", created.Id, 1, new WorkstationInput { Name = $"N{i}" })).ToList();
+        var results = Enumerable.Range(0, 8).AsParallel().Select(i => env.Service.Update(WorkstationTestEnvironment.Mgr1, $"u{i}", created.Id, 1, new WorkstationInput { Description = $"N{i}" })).ToList();
 
         Assert.AreEqual(1, results.Count(result => result.Successful));
         Assert.AreEqual(7, results.Count(result => result.Reason == Reasons.CONFLICT));
@@ -522,8 +520,8 @@ public class WorkstationServiceTests
         var created = env.Create("WS-PICK-01");
         var writes = env.Store.Writes;
 
-        var first = env.Service.Update(WorkstationTestEnvironment.Mgr1, "u1", created.Id, 1, new WorkstationInput { Name = "A" });
-        var resent = env.Service.Update(WorkstationTestEnvironment.Mgr1, "u1", created.Id, 1, new WorkstationInput { Name = "A" });
+        var first = env.Service.Update(WorkstationTestEnvironment.Mgr1, "u1", created.Id, 1, new WorkstationInput { Description = "A" });
+        var resent = env.Service.Update(WorkstationTestEnvironment.Mgr1, "u1", created.Id, 1, new WorkstationInput { Description = "A" });
 
         Assert.IsTrue(first.Successful);
         Assert.IsTrue(resent.Successful, "the resent request is answered with the current workstation, not with a conflict");
@@ -554,7 +552,7 @@ public class WorkstationServiceTests
             deleteFinishedDuringReport = delete.Wait(TimeSpan.FromMilliseconds(300));
         }));
 
-        var updated = env.Service.Update(WorkstationTestEnvironment.Mgr1, "u1", created.Id, created.Version, new WorkstationInput { Name = "Picking 1 – Nord" });
+        var updated = env.Service.Update(WorkstationTestEnvironment.Mgr1, "u1", created.Id, created.Version, new WorkstationInput { Description = "Picking 1 – Nord" });
 
         Assert.IsTrue(updated.Successful, updated.Reason);
         Assert.IsFalse(deleteFinishedDuringReport, "the delete waits until the update was reported");

@@ -47,7 +47,6 @@ public class WorkstationConfigTests
         var config = WorkstationConfig.TryParse(moduleConfig.JsonRepresentation);
 
         Assert.IsFalse(config.Enabled);
-        Assert.AreEqual(6, config.Types.Count);
         Assert.IsTrue(moduleConfig.JsonRepresentation["Workstation"] is JObject, "the block goes to the frontend with LoadModule");
         Assert.IsTrue(moduleConfig.LocationEnabled, "the EMT location switch is not touched");
     }
@@ -79,11 +78,10 @@ public class WorkstationConfigTests
     }
 
     [TestMethod]
-    public void UT_CFG_02_Types_and_labels_are_read_and_arrays_from_ilp_replace_the_defaults()
+    public void UT_CFG_02_Labels_are_read_from_the_ilp_config()
     {
         var workstation = JObject.Parse("""
             { "Enabled": true,
-              "Types": [ { "Id": "A", "Name": { "de": "Aa", "en": "Ab" }, "Icon": "i" }, { "Id": "A" }, { "Name": {} }, { "Id": "B" } ],
               "HallLabels": { "Halle101": "Hall 1", "Broken": 5 },
               "FloorLabels": { "Halle101": { "0": "EG", "1": "OG" }, "Broken": "x" } }
             """);
@@ -92,10 +90,6 @@ public class WorkstationConfigTests
         var config = WorkstationConfig.TryParse(moduleConfig.JsonRepresentation);
 
         Assert.IsTrue(config.Enabled);
-        CollectionAssert.AreEqual(new[] { "A", "B" }, config.Types.Select(type => type.Id).ToArray(), "duplicates and types without id are skipped");
-        Assert.AreEqual("Ab", config.Types[0].Name["en"]);
-        Assert.AreEqual("i", config.Types[0].Icon);
-        Assert.AreEqual(string.Empty, config.Types[1].Icon);
         Assert.AreEqual("Hall 1", config.HallLabels["Halle101"]);
         Assert.IsFalse(config.HallLabels.ContainsKey("Broken"));
         Assert.AreEqual("OG", config.FloorLabels["Halle101"]["1"]);
@@ -130,7 +124,6 @@ public class WorkstationConfigTests
         var emtConfig = JObject.Parse(File.ReadAllText(RepositoryFile("src", "Emt", "ModuleConfig", "DefaultConfigJson", "emtConfig.json")));
         var block = (JObject)emtConfig[Constants.Ilp.ModuleConfig.MODULE_ID]!["Workstation"]!;
         Assert.IsTrue(block["Enabled"]!.Value<bool>(), "the sample for a site enables the workstations (07 §7)");
-        Assert.AreEqual(6, ((JArray)block["Types"]!).Count);
 
         var permissions = JObject.Parse(File.ReadAllText(RepositoryFile("src", "Emt", "ModuleConfig", "DefaultConfigJson", "permissions.json")));
         CollectionAssert.AreEqual(new[] { Constants.Permissions.SCOPE_ID, WorkstationConstants.Permissions.SCOPE_ID }, ((JArray)permissions["Scope"]!).Select(scope => scope.Value<string>()).ToArray());
@@ -176,7 +169,7 @@ public class WorkstationConfigTests
         Assert.IsFalse(ilp.States.ContainsKey("Config/project.json"));
         Assert.IsTrue(fes.MessageHandlers.Count > 0, "the table registered on the authorizing client");
 
-        var created = module.Service!.Create(WorkstationTestEnvironment.Mgr1, "r1", new WorkstationInput { Code = "WS-PICK-01", Name = "Picking", Position = WorkstationTestEnvironment.Hall1Eg, PositionSent = true });
+        var created = module.Service!.Create(WorkstationTestEnvironment.Mgr1, "r1", new WorkstationInput { Code = "WS-PICK-01", Position = WorkstationTestEnvironment.Hall1Eg, PositionSent = true });
         Assert.IsTrue(created.Successful, created.Reason);
         Assert.IsTrue(module.Table!.ContainsRow(created.Value!.Workstation.Id));
         Assert.IsTrue(module.Service.GetSnapshot(WorkstationTestEnvironment.View1).Successful);

@@ -18,14 +18,11 @@ public class WorkstationStoreTests
         Id = Guid.NewGuid(),
         Code = "WS-Pick-01",
         CodeKey = "WS-PICK-01",
-        Name = "Picking \"1\"\nNord",
-        TypeId = "PICKING",
-        Status = WorkstationStatus.Maintenance,
         Active = false,
         Position = position,
         Description = "d",
-        Responsible = "r",
-        Notes = "n",
+        ErrorCodeIds = [Guid.NewGuid(), Guid.NewGuid()],
+        CurrentUserId = Env.View1,
         CreatedBy = Env.Mgr1,
         CreatedByName = "mgr1",
         CreatedAt = 1_763_900_000_000,
@@ -43,6 +40,12 @@ public class WorkstationStoreTests
     {
         foreach (var property in typeof(WorkstationRecord).GetProperties())
         {
+            if (property.GetValue(expected) is List<Guid> expectedIds)
+            {
+                CollectionAssert.AreEqual(expectedIds, (List<Guid>)property.GetValue(actual)!, property.Name);
+                continue;
+            }
+
             Assert.AreEqual(property.GetValue(expected), property.GetValue(actual), property.Name);
         }
     }
@@ -85,7 +88,7 @@ public class WorkstationStoreTests
     public void UT_STORE_WS_01_Broken_states_are_not_parsed()
     {
         var state = WorkstationIlpMapper.ToIlpState(CreateRecord());
-        state[new StringState("Status")] = new StringState("Paused");
+        state[new StringState("Active")] = new StringState("yes");
         Assert.IsFalse(WorkstationIlpMapper.TryParse(state, out _));
 
         state = WorkstationIlpMapper.ToIlpState(CreateRecord());
@@ -93,6 +96,20 @@ public class WorkstationStoreTests
         Assert.IsFalse(WorkstationIlpMapper.TryParse(state, out _));
 
         Assert.IsFalse(WorkstationIlpMapper.TryParse(new StringState("Emt/Workstations/x", "x"), out _));
+    }
+
+    [TestMethod]
+    public void UT_STORE_WS_01_Keys_of_the_earlier_schema_are_ignored()
+    {
+        var record = CreateRecord();
+        var state = WorkstationIlpMapper.ToIlpState(record);
+        foreach (var key in new[] { "Name", "TypeId", "Status", "Notes" })
+        {
+            state[new StringState(key)] = new StringState("old");
+        }
+
+        Assert.IsTrue(WorkstationIlpMapper.TryParse(state, out var parsed));
+        AssertSame(record, parsed);
     }
 
     [TestMethod]
@@ -127,7 +144,7 @@ public class WorkstationStoreTests
         ilp.Put(WorkstationIlpMapper.ToIlpState(record));
 
         var changed = record.Clone();
-        changed.Name = "Picking 1 – Nord";
+        changed.Description = "Picking 1 – Nord";
         changed.Version = 4;
         changed.Position = Env.Hall1Eg with { X = 300 };
 
@@ -137,7 +154,7 @@ public class WorkstationStoreTests
         Assert.IsFalse(request.Changes.OfType<CreateState>().Any(), "nothing is created");
         Assert.IsFalse(request.Changes.OfType<DeleteState>().Any(), "nothing is deleted");
         var changedKeys = request.Changes.OfType<ChangeState>().Select(change => change.FutureState.Key[(PathOf(record).Length + 1)..]).ToList();
-        CollectionAssert.AreEquivalent(new[] { "Name", "Version", "Position/X" }, changedKeys);
+        CollectionAssert.AreEquivalent(new[] { "Description", "Version", "Position/X" }, changedKeys);
     }
 
     [TestMethod]

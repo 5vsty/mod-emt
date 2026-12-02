@@ -53,4 +53,68 @@ public class IlpPermissionSourceTests
             CollectionAssert.AreEqual(new[] { Admin }, ids.ToArray(), permission);
         }
     }
+
+    private static DictionaryState<StringState, IBaseState> UserState(Guid id, params (string Key, IBaseState Value)[] fields)
+    {
+        var user = new DictionaryState<StringState, IBaseState>($"{IlpPermissionSource.USERS_PATH}/{id}");
+        foreach (var (key, value) in fields)
+        {
+            user[new StringState(key)] = value;
+        }
+
+        return user;
+    }
+
+    /// <summary>
+    /// users.json as UserManager writes it since the Credentials schema, mixed with an entry of the older schema (Alias at the top) and a
+    /// broken one. UserManager_Client 6.0.0 rejects the whole list then; EMT reads the names itself and only skips the broken entry.
+    /// </summary>
+    [TestMethod]
+    public void Users_of_both_schemas_are_read_and_a_broken_entry_does_not_hide_the_others()
+    {
+        var named = Guid.NewGuid();
+        var legacy = Guid.NewGuid();
+        var loginOnly = Guid.NewGuid();
+        var broken = Guid.NewGuid();
+
+        var credentials = new ListState<IBaseState>($"{IlpPermissionSource.USERS_PATH}/{loginOnly}/Credentials");
+        var credential = new DictionaryState<StringState, IBaseState>(Guid.NewGuid().ToString());
+        credential[new StringState("Alias")] = new StringState("scanner01");
+        credential[new StringState("Password")] = new StringState("x");
+        credential[new StringState("Salt")] = new StringState("y");
+        credentials.Add(credential);
+
+        var users = new DictionaryState<StringState, IBaseState>(IlpPermissionSource.USERS_PATH);
+        var states = new[]
+        {
+            UserState(named, ("Firstname", new StringState("Anna")), ("Surname", new StringState("Admin")), ("Credentials", new ListState<IBaseState>(Guid.NewGuid().ToString()))),
+            UserState(legacy, ("Firstname", new StringState("")), ("Surname", new StringState("")), ("Alias", new StringState("ben"))),
+            UserState(loginOnly, ("Firstname", new StringState("")), ("Surname", new StringState("")), ("Credentials", credentials)),
+            UserState(broken, ("Firstname", new IntState(1))),
+        };
+
+        var ilp = new FakeIlp();
+        foreach (var (id, state) in new[] { named, legacy, loginOnly, broken }.Zip(states))
+        {
+            users[new StringState(id.ToString())] = state;
+            ilp.Put(state);
+        }
+
+        users[new StringState("not-a-guid")] = new StringState("x");
+        ilp.Put(users);
+        var source = new IlpPermissionSource(ilp);
+
+        Assert.IsTrue(source.TryGetUsers(out var all));
+        CollectionAssert.AreEquivalent(new[] { (named, "Anna Admin"), (legacy, "ben"), (loginOnly, "scanner01") }, all.Select(user => (user.UserId, user.DisplayName)).ToArray());
+
+        Assert.IsTrue(source.TryGetUser(loginOnly, out var single));
+        Assert.AreEqual("scanner01", single.DisplayName);
+        Assert.IsFalse(source.TryGetUser(broken, out _), "no name");
+        Assert.IsFalse(source.TryGetUser(Guid.NewGuid(), out _), "unknown");
+
+        var permissions = new EmtPermissionService(source);
+        Assert.IsTrue(permissions.TryGetDisplayName(named, out var name));
+        Assert.AreEqual("Anna Admin", name);
+        CollectionAssert.AreEqual(new[] { "Anna Admin", "ben", "scanner01" }, permissions.GetAllUsers().Select(user => user.DisplayName).ToArray(), "sorted by name");
+    }
 }

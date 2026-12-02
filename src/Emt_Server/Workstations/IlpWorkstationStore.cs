@@ -147,14 +147,13 @@ internal static class WorkstationIlpMapper
         public const string ID = "Id";
         public const string CODE = "Code";
         public const string CODE_KEY = "CodeKey";
-        public const string NAME = "Name";
-        public const string TYPE_ID = "TypeId";
-        public const string STATUS = "Status";
         public const string ACTIVE = "Active";
         public const string POSITION = "Position";
         public const string DESCRIPTION = "Description";
-        public const string RESPONSIBLE = "Responsible";
-        public const string NOTES = "Notes";
+        /// <summary>The error code ids as one string, separated by ","; optional (records written before it have none).</summary>
+        public const string ERROR_CODE_IDS = "ErrorCodeIds";
+        /// <summary>The user id or "" for nobody; optional like <see cref="ERROR_CODE_IDS"/>.</summary>
+        public const string CURRENT_USER_ID = "CurrentUserId";
         public const string CREATED_BY = "CreatedBy";
         public const string CREATED_BY_NAME = "CreatedByName";
         public const string CREATED_AT = "CreatedAt";
@@ -186,13 +185,10 @@ internal static class WorkstationIlpMapper
     /// <summary>Writes the fields that can change into the state; only values that really differ are written.</summary>
     public static void ApplyMutableFields(DictionaryState<StringState, IBaseState> state, WorkstationRecord record)
     {
-        SetIfChanged(state, Keys.NAME, new StringState(record.Name));
-        SetIfChanged(state, Keys.TYPE_ID, new StringState(record.TypeId));
-        SetIfChanged(state, Keys.STATUS, new StringState(record.Status.ToWire()));
         SetIfChanged(state, Keys.ACTIVE, new BoolState(record.Active));
         SetIfChanged(state, Keys.DESCRIPTION, new StringState(record.Description));
-        SetIfChanged(state, Keys.RESPONSIBLE, new StringState(record.Responsible));
-        SetIfChanged(state, Keys.NOTES, new StringState(record.Notes));
+        SetIfChanged(state, Keys.ERROR_CODE_IDS, new StringState(string.Join(",", record.ErrorCodeIds)));
+        SetIfChanged(state, Keys.CURRENT_USER_ID, new StringState(record.CurrentUserId?.ToString() ?? string.Empty));
         SetIfChanged(state, Keys.CHANGED_BY, new StringState(record.ChangedBy.ToString()));
         SetIfChanged(state, Keys.CHANGED_BY_NAME, new StringState(record.ChangedByName));
         SetIfChanged(state, Keys.CHANGED_AT, new LongState(record.ChangedAt));
@@ -267,13 +263,8 @@ internal static class WorkstationIlpMapper
         allPresent &= dict.TryGetString(Keys.ID, out var id);
         allPresent &= dict.TryGetString(Keys.CODE, out var code);
         allPresent &= dict.TryGetString(Keys.CODE_KEY, out var codeKey);
-        allPresent &= dict.TryGetString(Keys.NAME, out var name);
-        allPresent &= dict.TryGetString(Keys.TYPE_ID, out var typeId);
-        allPresent &= dict.TryGetString(Keys.STATUS, out var status);
         allPresent &= dict.TryGetBool(Keys.ACTIVE, out var active);
         allPresent &= dict.TryGetString(Keys.DESCRIPTION, out var description);
-        allPresent &= dict.TryGetString(Keys.RESPONSIBLE, out var responsible);
-        allPresent &= dict.TryGetString(Keys.NOTES, out var notes);
         allPresent &= dict.TryGetString(Keys.CREATED_BY, out var createdBy);
         allPresent &= dict.TryGetString(Keys.CREATED_BY_NAME, out var createdByName);
         allPresent &= dict.TryGetLong(Keys.CREATED_AT, out var createdAt);
@@ -296,12 +287,6 @@ internal static class WorkstationIlpMapper
             return false;
         }
 
-        if (!WorkstationStatusExtensions.TryParse(status, out var parsedStatus))
-        {
-            Logging.Log(LogLevel.Error, $"{LOG_PREFIX} Cannot parse workstation {state.Key}, unknown status '{status}'");
-            return false;
-        }
-
         WorkstationPosition? position = null;
         if (dict.TryGetValue(new StringState(Keys.POSITION), out var positionState) && !TryParsePosition(positionState, out position))
         {
@@ -314,14 +299,11 @@ internal static class WorkstationIlpMapper
             Id = workstationId,
             Code = code,
             CodeKey = codeKey,
-            Name = name,
-            TypeId = typeId,
-            Status = parsedStatus,
             Active = active,
             Position = position,
             Description = description,
-            Responsible = responsible,
-            Notes = notes,
+            ErrorCodeIds = dict.TryGetString(Keys.ERROR_CODE_IDS, out var errorCodeIds) ? ParseIds(errorCodeIds) : [],
+            CurrentUserId = dict.TryGetString(Keys.CURRENT_USER_ID, out var currentUserId) && Guid.TryParse(currentUserId, out var currentUser) && currentUser != Guid.Empty ? currentUser : null,
             CreatedBy = createdById,
             CreatedByName = createdByName,
             CreatedAt = createdAt,
@@ -334,6 +316,14 @@ internal static class WorkstationIlpMapper
         };
         return true;
     }
+
+    /// <summary>"id,id,…" → ids; parts that are no id are skipped, duplicates removed.</summary>
+    private static List<Guid> ParseIds(string text) =>
+        text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(part => Guid.TryParse(part, out var id) ? id : Guid.Empty)
+            .Where(id => id != Guid.Empty)
+            .Distinct()
+            .ToList();
 
     private static bool TryParsePosition(IBaseState state, [NotNullWhen(true)] out WorkstationPosition? position)
     {

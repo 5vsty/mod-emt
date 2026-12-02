@@ -20,6 +20,18 @@ public class IlpPermissionSource : IPermissionSource
     private const string LOG_PREFIX = $"[{nameof(IlpPermissionSource)}]";
     private const string PERMISSIONS = "Permissions";
 
+    /// <summary>Where UserManager keeps its users (UserManager Constants.USERS_ILP_PATH).</summary>
+    internal const string USERS_PATH = "Config/Modules/UserManager/users.json";
+
+    /// <summary>The keys of a user entry in users.json that hold its name (both the schema with Alias and the one with Credentials).</summary>
+    internal static class UserKeys
+    {
+        public const string FIRSTNAME = "Firstname";
+        public const string SURNAME = "Surname";
+        public const string ALIAS = "Alias";
+        public const string CREDENTIALS = "Credentials";
+    }
+
     /// <summary>
     /// The scope every permission is read from (FEATURE-2026-002, 05 ADR-007): the workstation permissions have their own scope,
     /// every other permission (the three EMT permissions) is read from the EMT scope as before.
@@ -91,17 +103,72 @@ public class IlpPermissionSource : IPermissionSource
         return true;
     }
 
+    /// <summary>
+    /// The users and their names are read from users.json on ILP directly, not through UserManager_Client: client 6.0.0 only knows the
+    /// user schema with Alias/Password/Salt at the top, while UserManager stores the logins in a Credentials list since September 2026.
+    /// The client then fails to parse every migrated user and its TryGetUsers gives up on the whole list, so no name was found at all
+    /// (empty user choice, "unknown" in the audit). Only the name fields are read here; a broken entry is skipped, never the list.
+    /// </summary>
     public bool TryGetUsers(out IReadOnlyList<EmtUser> users)
     {
         users = [];
-        if (!TryGetUserManager(out var client) || !client.TryGetUsers(out var allUsers))
+        if (!Ilp.TryGetState(USERS_PATH, out var state) || state is not DictionaryState<StringState, IBaseState> all)
+        {
+            Logging.Log(LogLevel.Warning, $"{LOG_PREFIX} {USERS_PATH} not found or not a dictState");
+            return false;
+        }
+
+        var result = new List<EmtUser>();
+        foreach (var (key, userState) in all)
+        {
+            if (Guid.TryParse(key.Value, out var userId) && userId != Guid.Empty && TryReadUser(userId, userState, out var user))
+            {
+                result.Add(user);
+            }
+        }
+
+        users = result;
+        return true;
+    }
+
+    /// <summary>One user from users.json (see <see cref="TryGetUsers"/>).</summary>
+    public bool TryGetUser(Guid userId, out EmtUser user)
+    {
+        user = default;
+        return userId != Guid.Empty && Ilp.TryGetState($"{USERS_PATH}/{userId}", out var state) && TryReadUser(userId, state, out user);
+    }
+
+    /// <summary>The name of a user entry of either schema: first name + surname, else the login (Alias at the top or the first credential).</summary>
+    internal static bool TryReadUser(Guid userId, IBaseState state, out EmtUser user)
+    {
+        user = default;
+        if (state is not DictionaryState<StringState, IBaseState> dict)
         {
             return false;
         }
 
-        users = allUsers.Select(user => new EmtUser(user.UserId, GetDisplayName(user.FirstName, user.Surname, user.Alias))).ToList();
+        var firstName = ReadString(dict, UserKeys.FIRSTNAME);
+        var surname = ReadString(dict, UserKeys.SURNAME);
+        var alias = ReadString(dict, UserKeys.ALIAS);
+        if (alias.Length == 0
+            && dict.TryGetValue(new StringState(UserKeys.CREDENTIALS), out var credentialsState)
+            && credentialsState is ListState<IBaseState> credentials)
+        {
+            alias = credentials.OfType<DictionaryState<StringState, IBaseState>>().Select(credential => ReadString(credential, UserKeys.ALIAS)).FirstOrDefault(value => value.Length > 0) ?? string.Empty;
+        }
+
+        var name = GetDisplayName(firstName, surname, alias);
+        if (name.Length == 0)
+        {
+            return false;
+        }
+
+        user = new EmtUser(userId, name);
         return true;
     }
+
+    private static string ReadString(DictionaryState<StringState, IBaseState> dict, string key) =>
+        dict.TryGetValue(new StringState(key), out var value) && value is StringState text ? text.Value?.Trim() ?? string.Empty : string.Empty;
 
     public static string GetDisplayName(string firstName, string surname, string alias)
     {

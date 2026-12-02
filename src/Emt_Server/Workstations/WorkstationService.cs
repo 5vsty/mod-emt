@@ -1,6 +1,8 @@
 using FSDEV.Common.Logger;
+using FSDEV.MOD.Emt.Emt.Domain;
 using FSDEV.MOD.Emt.Emt.Validation;
 using FSDEV.MOD.Emt.Emt.Workstations;
+using FSDEV.MOD.Emt.Emt_Server.Catalog;
 using FSDEV.MOD.Emt.Emt_Server.Errors;
 using FSDEV.MOD.Emt.Emt_Server.Security;
 using WorkstationPermissions = FSDEV.MOD.Emt.Emt.Workstations.WorkstationConstants.Permissions;
@@ -25,6 +27,9 @@ public sealed record WorkstationSnapshot(List<WorkstationRecord> Workstations);
 
 public sealed record WorkstationCreateResult(WorkstationRecord Workstation, bool Duplicate);
 
+/// <summary>The choices of the window: every error code of the catalog (with its Active flag) and every user of UserManager.</summary>
+public sealed record WorkstationOptions(List<ErrorCode> ErrorCodes, List<EmtUser> Users);
+
 /// <summary>
 /// The business logic of the workstations. Every operation checks the permission of the calling user itself; the user always comes from
 /// the session, never from the payload. Create, Edit and Delete need Read-Workstations as well (A-21, AC-44). A workstation only changes
@@ -38,6 +43,7 @@ public class WorkstationService
     private readonly WorkstationIndex Index;
     private readonly EmtPermissionService Permissions;
     private readonly IClock Clock;
+    private readonly CatalogStore? Catalog;
     private readonly List<IWorkstationObserver> Observers = [];
 
     /// <summary>Own lock of the workstations, independent of the error part of EMT (05 § Performance & concurrency).</summary>
@@ -45,13 +51,28 @@ public class WorkstationService
 
     public WorkstationConfig Config { get; }
 
-    public WorkstationService(IWorkstationStore store, WorkstationIndex index, EmtPermissionService permissions, WorkstationConfig config, IClock clock)
+    /// <param name="catalog">The error code catalog of EMT; null = no error codes are offered and the ids are not checked.</param>
+    public WorkstationService(IWorkstationStore store, WorkstationIndex index, EmtPermissionService permissions, WorkstationConfig config, IClock clock, CatalogStore? catalog = null)
     {
         Store = store;
         Index = index;
         Permissions = permissions;
         Config = config;
         Clock = clock;
+        Catalog = catalog;
+    }
+
+    /// <summary>The current display name of a user, null when unknown (the detail JSON then falls back to the stored name).</summary>
+    public string? ResolveUserName(Guid userId) => Permissions.TryGetDisplayName(userId, out var name) ? name : null;
+
+    public WorkstationOperationResult<WorkstationOptions> GetOptions(Guid userId)
+    {
+        if (!CanRead(userId))
+        {
+            return WorkstationOperationResult<WorkstationOptions>.Fail(Reasons.FORBIDDEN);
+        }
+
+        return WorkstationOperationResult<WorkstationOptions>.Ok(new WorkstationOptions(Catalog?.GetAll() ?? [], Permissions.GetAllUsers()));
     }
 
     public void AddObserver(IWorkstationObserver observer) => Observers.Add(observer);
@@ -96,15 +117,11 @@ public class WorkstationService
             return WorkstationOperationResult<WorkstationCreateResult>.Ok(new WorkstationCreateResult(created, true));
         }
 
-        // defaults of 07 §3.3: Running, Active, no type
-        var values = input with
-        {
-            TypeId = input.TypeId ?? string.Empty,
-            Status = input.Status ?? WorkstationStatus.Running.ToWire(),
-            Active = input.Active ?? true,
-        };
+        // default of 07 §3.3: Active
+        var values = input with { Active = input.Active ?? true };
 
-        var errors = WorkstationValidator.Validate(values, Config, true);
+        var errors = WorkstationValidator.Validate(values, true);
+        AddReferenceErrors(errors, values.ErrorCodeIds ?? [], values.CurrentUserId, null);
         if (errors.Count > 0)
         {
             return WorkstationOperationResult<WorkstationCreateResult>.Invalid(errors);
@@ -112,7 +129,6 @@ public class WorkstationService
 
         var now = Clock.UtcNowMs;
         var userName = GetUserName(userId);
-        _ = WorkstationStatusExtensions.TryParse(values.Status, out var status);
 
         WorkstationRecord record;
         WriteLock.Wait();
@@ -135,14 +151,11 @@ public class WorkstationService
                 Id = Guid.NewGuid(),
                 Code = CodeNormalizer.Normalize(values.Code),
                 CodeKey = codeKey,
-                Name = Trim(values.Name),
-                TypeId = values.TypeId!,
-                Status = status,
                 Active = values.Active!.Value,
                 Position = values.Position,
                 Description = Trim(values.Description),
-                Responsible = Trim(values.Responsible),
-                Notes = Trim(values.Notes),
+                ErrorCodeIds = [.. values.ErrorCodeIds ?? []],
+                CurrentUserId = values.CurrentUserId,
                 CreatedBy = userId,
                 CreatedByName = userName,
                 CreatedAt = now,
@@ -203,42 +216,36 @@ public class WorkstationService
 
             if (expectedVersion != current.Version)
             {
-                return WorkstationOperationResult<WorkstationRecord>.Conflicted(current.ChangedByName);
+                return WorkstationOperationResult<WorkstationRecord>.Conflicted(ResolveUserName(current.ChangedBy) ?? current.ChangedByName);
             }
 
             // fields that were not sent keep their value; Position null removes the position
             var values = new WorkstationInput
             {
                 Code = current.Code,
-                Name = input.Name ?? current.Name,
-                TypeId = input.TypeId ?? current.TypeId,
-                Status = input.Status ?? current.Status.ToWire(),
                 Active = input.Active ?? current.Active,
                 Position = input.PositionSent ? input.Position : current.Position,
                 PositionSent = input.PositionSent,
                 PositionInvalid = input.PositionInvalid,
                 Description = input.Description ?? current.Description,
-                Responsible = input.Responsible ?? current.Responsible,
-                Notes = input.Notes ?? current.Notes,
+                ErrorCodeIds = input.ErrorCodeIds ?? current.ErrorCodeIds,
+                CurrentUserSent = input.CurrentUserSent,
+                CurrentUserId = input.CurrentUserSent ? input.CurrentUserId : current.CurrentUserId,
             };
 
-            var errors = WorkstationValidator.Validate(values, Config, false, current.TypeId);
+            var errors = WorkstationValidator.Validate(values, false);
+            AddReferenceErrors(errors, values.ErrorCodeIds, values.CurrentUserId, current);
             if (errors.Count > 0)
             {
                 return WorkstationOperationResult<WorkstationRecord>.Invalid(errors);
             }
 
-            _ = WorkstationStatusExtensions.TryParse(values.Status, out var status);
-
             updated = current.Clone();
-            updated.Name = Trim(values.Name);
-            updated.TypeId = values.TypeId!;
-            updated.Status = status;
             updated.Active = values.Active!.Value;
             updated.Position = values.Position;
             updated.Description = Trim(values.Description);
-            updated.Responsible = Trim(values.Responsible);
-            updated.Notes = Trim(values.Notes);
+            updated.ErrorCodeIds = [.. values.ErrorCodeIds];
+            updated.CurrentUserId = values.CurrentUserId;
             updated.ChangedBy = userId;
             updated.ChangedByName = GetUserName(userId);
             updated.ChangedAt = Clock.UtcNowMs;
@@ -312,7 +319,40 @@ public class WorkstationService
         }
     }
 
-    private string GetUserName(Guid userId) => Permissions.TryGetDisplayName(userId, out var name) ? name : userId.ToString();
+    /// <summary>
+    /// The name stored with the audit. Empty when UserManager does not know the user: the id is in CreatedBy / ChangedBy anyway, and the
+    /// detail looks the name up again when it is read (storing the id as the name made the window show a guid).
+    /// </summary>
+    private string GetUserName(Guid userId) => ResolveUserName(userId) ?? string.Empty;
+
+    /// <summary>
+    /// A newly added error code has to exist in the catalog and be active; codes the workstation already has are kept even when they
+    /// were deactivated since. A newly set user has to be known to UserManager.
+    /// </summary>
+    private void AddReferenceErrors(List<ValidationError> errors, IReadOnlyCollection<Guid> errorCodeIds, Guid? currentUserId, WorkstationRecord? current)
+    {
+        if (Catalog is not null)
+        {
+            foreach (var codeId in errorCodeIds)
+            {
+                if (current?.ErrorCodeIds.Contains(codeId) == true)
+                {
+                    continue;
+                }
+
+                if (!Catalog.TryGet(codeId, out var code) || !code.Active)
+                {
+                    errors.Add(new ValidationError(WorkstationConstants.Fields.ERROR_CODE_IDS, WorkstationConstants.MessageKeys.ERROR_CODE_UNKNOWN));
+                    break;
+                }
+            }
+        }
+
+        if (currentUserId is Guid userId && userId != current?.CurrentUserId && ResolveUserName(userId) is null)
+        {
+            errors.Add(new ValidationError(WorkstationConstants.Fields.CURRENT_USER_ID, WorkstationConstants.MessageKeys.USER_UNKNOWN));
+        }
+    }
 
     private static string Trim(string? text) => text?.Trim() ?? string.Empty;
 }

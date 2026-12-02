@@ -93,7 +93,7 @@ FEATURE-2026-002 adds a register of workstations with a point on the hall drawin
 | Item | Value |
 |---|---|
 | Switch | ModuleConfig block `Workstation.Enabled`, **default `false`** (nothing registered, nothing written to ILP). EMT `Active: false` disables it too |
-| Config | `Workstation.Types` (`Id`, `Name` per language, `Icon`), `HallLabels` (`{ "Halle102": "Hall 2" }`), `FloorLabels` (`{ "Halle102": { "1": "OG" } }`) |
+| Config | `Workstation.HallLabels` (`{ "Halle102": "Hall 2" }`), `FloorLabels` (`{ "Halle102": { "1": "OG" } }`) |
 | Permissions | own scope `c49b8c1b-b9c9-450a-83a6-267bab01fde2` in `Config/Modules/Emt/permissions.json`: `Read-Workstations`, `Create-Workstations`, `Edit-Workstations`, `Delete-Workstations` (Create/Edit/Delete also need Read). The three EMT permissions stay in scope `b3c5933c-…` |
 | Messages | id `33d46b35-…` (EMT), handled by an own FES handler: `funcGetWorkstationSnapshot`, `funcGetWorkstation`, `funcCreateWorkstation`, `funcUpdateWorkstation`, `funcDeleteWorkstation`; push `funcWorkstationChanged` only to websockets that asked for the snapshot and still have Read |
 | Table | AMF model `8a008fdb-f5ab-4089-8157-a9a274413a14` (no CSV), served only to users with Read |

@@ -47,6 +47,7 @@ public class WorkstationMessageHandler
             [Requests.CREATE] = (Responses.CREATE, [WorkstationPermissions.READ, WorkstationPermissions.CREATE], HandleCreate),
             [Requests.UPDATE] = (Responses.UPDATE, [WorkstationPermissions.READ, WorkstationPermissions.EDIT], HandleUpdate),
             [Requests.DELETE] = (Responses.DELETE, [WorkstationPermissions.READ, WorkstationPermissions.DELETE], HandleDelete),
+            [Requests.GET_OPTIONS] = (Responses.GET_OPTIONS, [WorkstationPermissions.READ], HandleGetOptions),
         };
     }
 
@@ -132,9 +133,39 @@ public class WorkstationMessageHandler
         }
 
         var response = CreateResponse(Responses.GET, token, true);
-        response["Workstation"] = result.Value!.ToDetailJson(Config);
+        response["Workstation"] = ToDetailJson(result.Value!);
         return response;
     }
+
+    /// <summary>
+    /// Every error code of the catalog with its Active flag (the window offers the active ones and keeps showing a deactivated one the
+    /// workstation still has) and every user of UserManager.
+    /// </summary>
+    private JObject HandleGetOptions(WsMessageContext<EmtSession, EmtWebsocket> context, JObject message, JToken token)
+    {
+        var result = Service!.GetOptions(context.session.UserGuid);
+        if (!result.Successful)
+        {
+            return CreateFailure(Responses.GET_OPTIONS, token, result);
+        }
+
+        var response = CreateResponse(Responses.GET_OPTIONS, token, true);
+        response["ErrorCodes"] = new JArray(result.Value!.ErrorCodes.Select(code => new JObject
+        {
+            ["ErrorCodeId"] = code.Id.ToString(),
+            ["Code"] = code.Code,
+            ["Title"] = code.Title,
+            ["Active"] = code.Active,
+        }));
+        response["Users"] = new JArray(result.Value.Users.Select(user => new JObject
+        {
+            ["UserId"] = user.UserId.ToString(),
+            ["DisplayName"] = user.DisplayName,
+        }));
+        return response;
+    }
+
+    private JObject ToDetailJson(WorkstationRecord workstation) => workstation.ToDetailJson(Config, Service!.ResolveUserName);
 
     private JObject HandleCreate(WsMessageContext<EmtSession, EmtWebsocket> context, JObject message, JToken token)
     {
@@ -155,7 +186,7 @@ public class WorkstationMessageHandler
         }
 
         var response = CreateResponse(Responses.CREATE, token, true);
-        response["Workstation"] = result.Value!.Workstation.ToDetailJson(Config);
+        response["Workstation"] = ToDetailJson(result.Value!.Workstation);
         response["Duplicate"] = result.Value.Duplicate;
         return response;
     }
@@ -189,7 +220,7 @@ public class WorkstationMessageHandler
         }
 
         var response = CreateResponse(Responses.UPDATE, token, true);
-        response["Workstation"] = result.Value!.ToDetailJson(Config);
+        response["Workstation"] = ToDetailJson(result.Value!);
         return response;
     }
 
@@ -222,7 +253,7 @@ public class WorkstationMessageHandler
         input = new WorkstationInput();
         invalidField = string.Empty;
 
-        foreach (var field in new[] { Fields.CODE, Fields.NAME, Fields.TYPE_ID, Fields.STATUS, Fields.DESCRIPTION, Fields.RESPONSIBLE, Fields.NOTES })
+        foreach (var field in new[] { Fields.CODE, Fields.DESCRIPTION })
         {
             if (message.TryGetValue(field, out var token) && token.Type != JTokenType.String && token.Type != JTokenType.Null)
             {
@@ -246,20 +277,92 @@ public class WorkstationMessageHandler
         var positionSent = message.TryGetValue(Fields.POSITION, out var positionToken);
         var positionValid = WorkstationPosition.TryParse(positionToken, out var position);
 
+        if (!TryReadErrorCodeIds(message, out var errorCodeIds))
+        {
+            invalidField = Fields.ERROR_CODE_IDS;
+            return false;
+        }
+
+        var currentUserSent = message.TryGetValue(Fields.CURRENT_USER_ID, out var currentUserToken);
+        if (!TryReadOptionalUserId(currentUserToken, out var currentUserId))
+        {
+            invalidField = Fields.CURRENT_USER_ID;
+            return false;
+        }
+
         input = new WorkstationInput
         {
             Code = GetString(message, Fields.CODE),
-            Name = GetString(message, Fields.NAME),
-            TypeId = GetString(message, Fields.TYPE_ID),
-            Status = GetString(message, Fields.STATUS),
             Active = active,
             Position = position,
             PositionSent = positionSent,
             PositionInvalid = !positionValid,
             Description = GetString(message, Fields.DESCRIPTION),
-            Responsible = GetString(message, Fields.RESPONSIBLE),
-            Notes = GetString(message, Fields.NOTES),
+            ErrorCodeIds = errorCodeIds,
+            CurrentUserSent = currentUserSent,
+            CurrentUserId = currentUserId,
         };
+        return true;
+    }
+
+    /// <summary>ErrorCodeIds: absent or null = not sent; otherwise an array of id strings (duplicates are dropped).</summary>
+    private static bool TryReadErrorCodeIds(JObject message, out List<Guid>? ids)
+    {
+        ids = null;
+        if (!message.TryGetValue(Fields.ERROR_CODE_IDS, out var token) || token.Type == JTokenType.Null)
+        {
+            return true;
+        }
+
+        if (token is not JArray array)
+        {
+            return false;
+        }
+
+        ids = [];
+        foreach (var item in array)
+        {
+            if (item.Type != JTokenType.String || !Guid.TryParse(item.Value<string>(), out var id) || id == Guid.Empty)
+            {
+                ids = null;
+                return false;
+            }
+
+            if (!ids.Contains(id))
+            {
+                ids.Add(id);
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>CurrentUserId: null or "" = nobody; otherwise an id string.</summary>
+    private static bool TryReadOptionalUserId(JToken? token, out Guid? userId)
+    {
+        userId = null;
+        if (token is null || token.Type == JTokenType.Null)
+        {
+            return true;
+        }
+
+        if (token.Type != JTokenType.String)
+        {
+            return false;
+        }
+
+        var text = token.Value<string>();
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return true;
+        }
+
+        if (!Guid.TryParse(text, out var parsed) || parsed == Guid.Empty)
+        {
+            return false;
+        }
+
+        userId = parsed;
         return true;
     }
 

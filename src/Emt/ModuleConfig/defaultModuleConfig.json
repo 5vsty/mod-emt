@@ -19,14 +19,6 @@
   },
   "Workstation": {
     "Enabled": false,
-    "Types": [
-      { "Id": "PICKING", "Name": { "de": "Kommissionierung", "en": "Picking" }, "Icon": "" },
-      { "Id": "PACKING", "Name": { "de": "Verpackung", "en": "Packing" }, "Icon": "" },
-      { "Id": "WARENEINGANG", "Name": { "de": "Wareneingang", "en": "Goods receipt" }, "Icon": "" },
-      { "Id": "VERSAND", "Name": { "de": "Versand", "en": "Shipping" }, "Icon": "" },
-      { "Id": "QUALITAETSPRUEFUNG", "Name": { "de": "Qualitätsprüfung", "en": "Quality check" }, "Icon": "" },
-      { "Id": "SONSTIGES", "Name": { "de": "Sonstiges", "en": "Other" }, "Icon": "" }
-    ],
     "HallLabels": {},
     "FloorLabels": {}
   },

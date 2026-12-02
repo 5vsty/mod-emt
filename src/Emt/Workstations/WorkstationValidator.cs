@@ -12,28 +12,29 @@ namespace FSDEV.MOD.Emt.Emt.Workstations;
 public sealed record WorkstationInput
 {
     public string? Code { get; init; }
-    public string? Name { get; init; }
-    public string? TypeId { get; init; }
-    public string? Status { get; init; }
     public bool? Active { get; init; }
     public WorkstationPosition? Position { get; init; }
     public bool PositionSent { get; init; }
     public bool PositionInvalid { get; init; }
     public string? Description { get; init; }
-    public string? Responsible { get; init; }
-    public string? Notes { get; init; }
+
+    /// <summary>null = not sent; otherwise the complete new list (no duplicates).</summary>
+    public List<Guid>? ErrorCodeIds { get; init; }
+
+    /// <summary>CurrentUserId was sent; then <see cref="CurrentUserId"/> null (or "") removes the user.</summary>
+    public bool CurrentUserSent { get; init; }
+    public Guid? CurrentUserId { get; init; }
 }
 
 /// <summary>
-/// Server side validation of a workstation (03 § Data constraints v0.4, 07 §3.3). Only code and name are mandatory, there is no
+/// Server side validation of a workstation (03 § Data constraints v0.4, 07 §3.3). Only the code is mandatory, there is no
 /// location field (AC-07, AC-64), the position is checked for types and ranges only, never against the drawing or the structure.
 /// </summary>
 public static class WorkstationValidator
 {
     /// <param name="input">The values the workstation will have (for an update: the request merged over the current values).</param>
     /// <param name="validateCode">true on create; on update the code cannot change and is checked by the service.</param>
-    /// <param name="unchangedTypeId">On update the current type: keeping it is allowed even if the site removed it from Workstation.Types.</param>
-    public static List<ValidationError> Validate(WorkstationInput input, WorkstationConfig config, bool validateCode, string? unchangedTypeId = null)
+    public static List<ValidationError> Validate(WorkstationInput input, bool validateCode)
     {
         var errors = new List<ValidationError>();
 
@@ -49,35 +50,12 @@ public static class WorkstationValidator
             }
         }
 
-        var name = input.Name?.Trim() ?? string.Empty;
-        if (name.Length == 0)
-        {
-            errors.Add(new(Fields.NAME, Keys.NAME_REQUIRED));
-        }
-        else if (name.Length > Limits.NAME_MAX_LENGTH)
-        {
-            errors.Add(new(Fields.NAME, Keys.NAME_TOO_LONG));
-        }
-
-        var typeId = input.TypeId ?? string.Empty;
-        if (typeId.Length > 0 && typeId != unchangedTypeId && !config.IsKnownType(typeId))
-        {
-            errors.Add(new(Fields.TYPE_ID, Keys.TYPE_INVALID));
-        }
-
-        if (!WorkstationStatusExtensions.TryParse(input.Status, out _))
-        {
-            errors.Add(new(Fields.STATUS, Keys.STATUS_INVALID));
-        }
-
         if (input.PositionInvalid || (input.Position is not null && !IsValidPosition(input.Position)))
         {
             errors.Add(new(Fields.POSITION, Keys.POSITION_INVALID));
         }
 
         AddIfTooLong(errors, input.Description, Limits.DESCRIPTION_MAX_LENGTH, Fields.DESCRIPTION, Keys.DESCRIPTION_TOO_LONG);
-        AddIfTooLong(errors, input.Responsible, Limits.RESPONSIBLE_MAX_LENGTH, Fields.RESPONSIBLE, Keys.RESPONSIBLE_TOO_LONG);
-        AddIfTooLong(errors, input.Notes, Limits.NOTES_MAX_LENGTH, Fields.NOTES, Keys.NOTES_TOO_LONG);
 
         return errors;
     }

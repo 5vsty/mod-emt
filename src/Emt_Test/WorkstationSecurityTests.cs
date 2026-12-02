@@ -25,8 +25,8 @@ public class WorkstationSecurityTests
     {
         [Requests.GET_SNAPSHOT] = Env.Request(Requests.GET_SNAPSHOT, "s1"),
         [Requests.GET] = Env.Request(Requests.GET, workstationId.ToString()),
-        [Requests.CREATE] = Env.Request(Requests.CREATE, Guid.NewGuid().ToString(), ("Code", $"WS-{Guid.NewGuid():N}"[..20]), ("Name", "New")),
-        [Requests.UPDATE] = Env.Request(Requests.UPDATE, Guid.NewGuid().ToString(), ("WorkstationId", workstationId.ToString()), ("ExpectedVersion", version), ("Name", "Changed")),
+        [Requests.CREATE] = Env.Request(Requests.CREATE, Guid.NewGuid().ToString(), ("Code", $"WS-{Guid.NewGuid():N}"[..20]), ("Description", "New")),
+        [Requests.UPDATE] = Env.Request(Requests.UPDATE, Guid.NewGuid().ToString(), ("WorkstationId", workstationId.ToString()), ("ExpectedVersion", version), ("Description", "Changed")),
         [Requests.DELETE] = Env.Request(Requests.DELETE, "d1", ("WorkstationId", workstationId.ToString())),
     };
 
@@ -121,7 +121,7 @@ public class WorkstationSecurityTests
         var workstation = env.Create("WS-PICK-01");
 
         AssertAllowed(SendAll(env, Env.View1, workstation.Id), [Requests.GET_SNAPSHOT, Requests.GET]);
-        Assert.AreEqual("Picking", env.Index.GetAll().Single().Name);
+        Assert.AreEqual("Picking", env.Index.GetAll().Single().Description);
     }
 
     [TestMethod]
@@ -141,7 +141,7 @@ public class WorkstationSecurityTests
         var workstation = env.Create("WS-PICK-01");
 
         AssertAllowed(SendAll(env, Env.Ed1, workstation.Id), [Requests.GET_SNAPSHOT, Requests.GET, Requests.UPDATE]);
-        Assert.AreEqual("Changed", env.Index.GetAll().Single().Name);
+        Assert.AreEqual("Changed", env.Index.GetAll().Single().Description);
     }
 
     [TestMethod]
@@ -165,8 +165,8 @@ public class WorkstationSecurityTests
             AssertForbiddenWithoutData(response, function);
         }
 
-        Assert.AreEqual(Reasons.FORBIDDEN, env.Service.Update(Env.Ne1, "u", workstation.Id, 1, new WorkstationInput { Name = "x" }).Reason, "the service checks too");
-        Assert.AreEqual("Picking", env.Index.GetAll().Single().Name);
+        Assert.AreEqual(Reasons.FORBIDDEN, env.Service.Update(Env.Ne1, "u", workstation.Id, 1, new WorkstationInput { Description = "x" }).Reason, "the service checks too");
+        Assert.AreEqual("Picking", env.Index.GetAll().Single().Description);
     }
 
     [TestMethod]
@@ -193,15 +193,15 @@ public class WorkstationSecurityTests
 
         env.Source.Revoke(P.READ, Env.Mgr2);
 
-        var update = env.SendSingle(Env.Mgr2, Env.Request(Requests.UPDATE, "u1", ("WorkstationId", workstation.Id.ToString()), ("ExpectedVersion", 1), ("Name", "B")), websocket);
+        var update = env.SendSingle(Env.Mgr2, Env.Request(Requests.UPDATE, "u1", ("WorkstationId", workstation.Id.ToString()), ("ExpectedVersion", 1), ("Description", "B")), websocket);
         AssertForbiddenWithoutData(update, Requests.UPDATE);
 
-        Assert.IsTrue(env.Service.Update(Env.Mgr1, "u2", workstation.Id, 1, new WorkstationInput { Name = "A" }).Successful);
+        Assert.IsTrue(env.Service.Update(Env.Mgr1, "u2", workstation.Id, 1, new WorkstationInput { Description = "A" }).Successful);
         Assert.IsFalse(env.Sender.Sent.Any(sent => sent.WebsocketId == websocket), "no push after the permission was revoked");
         Assert.IsFalse(env.Subscribers.Contains(websocket), "unsubscribed");
 
         env.Source.Grant(P.READ, Env.Mgr2);
-        Assert.IsTrue(env.Service.Update(Env.Mgr1, "u3", workstation.Id, 2, new WorkstationInput { Name = "C" }).Successful);
+        Assert.IsTrue(env.Service.Update(Env.Mgr1, "u3", workstation.Id, 2, new WorkstationInput { Description = "C" }).Successful);
         Assert.IsFalse(env.Sender.Sent.Any(sent => sent.WebsocketId == websocket), "after a loss the websocket has to ask for the snapshot again");
     }
 
@@ -287,7 +287,7 @@ public class WorkstationSecurityTests
     {
         AssertMatrix(
             $"{Requests.CREATE} with Position",
-            _ => Env.Request(Requests.CREATE, Guid.NewGuid().ToString(), ("Code", "WS-PICK-14"), ("Name", "Picking 14"), ("Position", Env.Hall2Og.ToJson())),
+            _ => Env.Request(Requests.CREATE, Guid.NewGuid().ToString(), ("Code", "WS-PICK-14"), ("Description", "Picking 14"), ("Position", Env.Hall2Og.ToJson())),
             [Env.Cr1, Env.Mgr1],
             (env, _, response) =>
             {
@@ -309,7 +309,7 @@ public class WorkstationSecurityTests
             {
                 Assert.IsTrue(env.Index.TryGet(workstation.Id, out var updated));
                 Assert.AreEqual(Env.Hall2Og, updated.Position);
-                Assert.AreEqual(workstation.Name, updated.Name, "the fields that were not sent keep their value");
+                Assert.AreEqual(workstation.Description, updated.Description, "the fields that were not sent keep their value");
                 Assert.AreEqual(2L, updated.Version);
             });
     }

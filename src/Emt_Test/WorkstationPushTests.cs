@@ -31,7 +31,7 @@ public class WorkstationPushTests
         var op1 = Guid.NewGuid();
         _ = env.Send(Env.Op1, Env.Request(Requests.GET_SNAPSHOT, "s"), op1);
 
-        var updated = env.Service.Update(Env.Mgr1, "u1", created.Id, 1, new WorkstationInput { Status = "Maintenance" });
+        var updated = env.Service.Update(Env.Mgr1, "u1", created.Id, 1, new WorkstationInput { Active = false });
         Assert.IsTrue(updated.Successful);
 
         CollectionAssert.AreEquivalent(new[] { view1, mgr2 }, env.Sender.Sent.Select(sent => sent.WebsocketId).ToArray(), "op1 only has an EMT permission and gets nothing");
@@ -39,11 +39,11 @@ public class WorkstationPushTests
         Assert.AreEqual(Constants.Frontend.EMT_GUID, push["ID"]!.Value<string>());
         Assert.AreEqual(created.Id.ToString(), push[WorkstationConstants.Push.CHANGED]!.Value<string>());
         Assert.AreEqual("Updated", push["ChangeType"]!.Value<string>());
-        Assert.AreEqual("Maintenance", push["Workstation"]!["Status"]!.Value<string>());
+        Assert.IsFalse(push["Workstation"]!["Active"]!.Value<bool>());
         Assert.AreEqual("Hall 1", push["Workstation"]!["HallLabel"]!.Value<string>());
         Assert.AreEqual("EG", push["Workstation"]!["FloorLabel"]!.Value<string>());
         Assert.AreEqual(2L, push["Workstation"]!["Version"]!.Value<long>());
-        Assert.IsNull(push["Workstation"]!["Notes"], "the push carries the summary only");
+        Assert.IsNull(push["Workstation"]!["Description"], "the push carries the summary only");
     }
 
     [TestMethod]

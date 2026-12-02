@@ -3,8 +3,6 @@ using Newtonsoft.Json.Linq;
 
 namespace FSDEV.MOD.Emt.Emt.Workstations;
 
-public sealed record WorkstationType(string Id, IReadOnlyDictionary<string, string> Name, string Icon);
-
 /// <summary>
 /// The block "Workstation" of the EMT ModuleConfig (07 §7). It is parsed from the merged config so that ModuleConfig itself stays
 /// untouched (05 ADR-007). A missing block or a block that is not an object means "disabled"; broken optional parts are ignored.
@@ -13,10 +11,9 @@ public sealed class WorkstationConfig
 {
     private const string LOG_PREFIX = $"[{nameof(WorkstationConfig)}]";
 
-    public static readonly WorkstationConfig Disabled = new(false, [], new Dictionary<string, string>(), new Dictionary<string, IReadOnlyDictionary<string, string>>());
+    public static readonly WorkstationConfig Disabled = new(false, new Dictionary<string, string>(), new Dictionary<string, IReadOnlyDictionary<string, string>>());
 
     public bool Enabled { get; }
-    public IReadOnlyList<WorkstationType> Types { get; }
 
     /// <summary>Display name of a hall of the drawing, e.g. "Halle102" → "Hall 2".</summary>
     public IReadOnlyDictionary<string, string> HallLabels { get; }
@@ -24,15 +21,12 @@ public sealed class WorkstationConfig
     /// <summary>Display name of a band of a hall, e.g. "Halle102" → "1" → "OG".</summary>
     public IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> FloorLabels { get; }
 
-    private WorkstationConfig(bool enabled, IReadOnlyList<WorkstationType> types, IReadOnlyDictionary<string, string> hallLabels, IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> floorLabels)
+    private WorkstationConfig(bool enabled, IReadOnlyDictionary<string, string> hallLabels, IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> floorLabels)
     {
         Enabled = enabled;
-        Types = types;
         HallLabels = hallLabels;
         FloorLabels = floorLabels;
     }
-
-    public bool IsKnownType(string typeId) => Types.Any(type => type.Id == typeId);
 
     /// <summary>HallLabels[Hall] or the hall name of the drawing; empty without position (07 §3.5).</summary>
     public string GetHallLabel(WorkstationPosition? position)
@@ -81,56 +75,7 @@ public sealed class WorkstationConfig
 
         var enabled = block.TryGetValue(WorkstationConstants.Config.ENABLED, out var enabledToken) && enabledToken.Type == JTokenType.Boolean && enabledToken.Value<bool>();
 
-        return new WorkstationConfig(enabled, ReadTypes(block), ReadHallLabels(block), ReadFloorLabels(block));
-    }
-
-    private static List<WorkstationType> ReadTypes(JObject block)
-    {
-        var types = new List<WorkstationType>();
-        if (!block.TryGetValue(WorkstationConstants.Config.TYPES, out var typesToken))
-        {
-            return types;
-        }
-
-        if (typesToken is not JArray array)
-        {
-            Logging.Log(LogLevel.Warning, $"{LOG_PREFIX} '{WorkstationConstants.Config.TYPES}' is not an array, no workstation types");
-            return types;
-        }
-
-        foreach (var entry in array)
-        {
-            if (entry is not JObject type
-                || !type.TryGetValue(WorkstationConstants.Config.TYPE_ID, out var idToken) || idToken.Type != JTokenType.String
-                || idToken.Value<string>() is not { Length: > 0 } id)
-            {
-                Logging.Log(LogLevel.Warning, $"{LOG_PREFIX} Skipping a workstation type without a string '{WorkstationConstants.Config.TYPE_ID}'");
-                continue;
-            }
-
-            if (types.Any(existing => existing.Id == id))
-            {
-                Logging.Log(LogLevel.Warning, $"{LOG_PREFIX} Skipping the duplicate workstation type '{id}'");
-                continue;
-            }
-
-            var names = new Dictionary<string, string>();
-            if (type.TryGetValue(WorkstationConstants.Config.TYPE_NAME, out var nameToken) && nameToken is JObject nameObject)
-            {
-                foreach (var (language, text) in nameObject)
-                {
-                    if (text?.Type == JTokenType.String)
-                    {
-                        names[language] = text.Value<string>() ?? string.Empty;
-                    }
-                }
-            }
-
-            var icon = type.TryGetValue(WorkstationConstants.Config.TYPE_ICON, out var iconToken) && iconToken.Type == JTokenType.String ? iconToken.Value<string>() ?? string.Empty : string.Empty;
-            types.Add(new WorkstationType(id, names, icon));
-        }
-
-        return types;
+        return new WorkstationConfig(enabled, ReadHallLabels(block), ReadFloorLabels(block));
     }
 
     private static Dictionary<string, string> ReadHallLabels(JObject block)
