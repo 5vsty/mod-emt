@@ -53,7 +53,7 @@ public class MyErrorsTables : IErrorObserver
         return new Guid(hash);
     }
 
-    /// <summary>The errors the user's table shows, newest first.</summary>
+    /// <summary>The errors the user's table shows: open errors first, then newest.</summary>
     public List<ErrorRecord> GetErrorsOf(Guid userId) => Index.GetOfReporter(userId, Clock.UtcNowMs, Constants.Limits.MY_ERRORS_RECENT_DAYS, Constants.Limits.MAX_MY_ERRORS);
 
     /// <summary>Creates the user's table if needed, brings its rows up to date and returns its model id.</summary>

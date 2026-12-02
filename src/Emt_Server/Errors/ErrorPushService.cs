@@ -41,7 +41,7 @@ public class ErrorPushService : IErrorObserver
                 [Constants.Frontend.ID] = Constants.Frontend.EMT_GUID,
                 [Constants.Frontend.Push.ERROR_CHANGED] = error.Id.ToString(),
                 ["ErrorId"] = error.Id.ToString(),
-                ["ChangeType"] = changeType.ToString(),
+                ["ChangeType"] = (changeType == ErrorChangeType.Refreshed ? ErrorChangeType.Updated : changeType).ToString(),
                 ["Error"] = error.ToSummaryJson(),
             }
         });

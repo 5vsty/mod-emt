@@ -11,6 +11,10 @@ public static class ErrorEventTypes
     public const string ASSIGNED = "Assigned";
     public const string SEVERITY_CHANGED = "SeverityChanged";
     public const string NOTE_ADDED = "NoteAdded";
+    /// <summary>A ticket of the ticketing module points to the error (the text is the ticket number).</summary>
+    public const string TICKET_LINKED = "TicketLinked";
+    /// <summary>The ticket of the error is gone from the ticketing module (archived or deleted; the text is the ticket number).</summary>
+    public const string TICKET_REMOVED = "TicketRemoved";
 }
 
 /// <summary>
@@ -71,6 +75,14 @@ public class ErrorRecord
     /// <summary>The notification of the error in the Notifications module (FR-24) and its state: None, Active, Archived or Failed.</summary>
     public string NotificationId { get; set; } = string.Empty;
     public string NotificationState { get; set; } = NOTIFICATION_NONE;
+
+    /// <summary>The ticket of the ticketing module that handles the error: its id, number and last known status. Empty as long as there is none.</summary>
+    public Guid? TicketGuid { get; set; }
+    public string TicketNumber { get; set; } = string.Empty;
+    public string TicketStatus { get; set; } = string.Empty;
+    /// <summary>The assignee the ticket had when it was last read (what EMT sees of the ticket, apart from what a manager set in EMT); only meaningful when <see cref="TicketAssigneeKnown"/>. Errors saved before this field have none known.</summary>
+    public Guid? TicketAssigneeUserId { get; set; }
+    public bool TicketAssigneeKnown { get; set; }
 
     public int Version { get; set; }
     public List<ErrorEvent> Events { get; set; } = [];
@@ -160,6 +172,9 @@ public class ErrorRecord
             ["LastChangedAt"] = LastChangedAt,
             ["LastChangedByName"] = LastChangedByName,
             ["FinalizedAt"] = FinalizedAt,
+            ["TicketId"] = TicketGuid is null ? string.Empty : TicketGuid.ToString(),
+            ["TicketNumber"] = TicketNumber,
+            ["TicketStatus"] = TicketStatus,
             ["Version"] = Version,
         };
 
