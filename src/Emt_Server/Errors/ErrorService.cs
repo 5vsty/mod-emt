@@ -27,6 +27,12 @@ public class ErrorService : INotificationStateStore
 {
     private const string LOG_PREFIX = $"[{nameof(ErrorService)}]";
 
+    /// <summary>The name in the history and as "last changed by" when the ticketing module caused the change (nobody of EMT did).</summary>
+    public const string TICKETING_ACTOR_NAME = "Ticketing";
+
+    /// <summary>Not a failure: the ticket changes nothing on the error. Only used between <see cref="ApplyTicket"/> and <see cref="Change"/>.</summary>
+    private const string NOTHING_TO_DO = "NothingToDo";
+
     private readonly IErrorStore Store;
     private readonly ErrorIndex Index;
     private readonly IErrorNumberSource Sequence;
@@ -425,6 +431,67 @@ public class ErrorService : INotificationStateStore
         }, true);
     }
 
+    /// <summary>
+    /// The ticket of the error (ticketing module) changed: the error takes over the ticket number, the status of the ticket and its assignee, and its
+    /// own status follows the ticket (<see cref="TicketStatusMapping"/>). No user does this, so there is no permission check; the change is written to the history
+    /// with the actor "Ticketing". Returns false when the error is unknown, final, or already as the ticket says.
+    /// </summary>
+    public bool ApplyTicket(Guid errorId, TicketSnapshot ticket)
+    {
+        var result = Change(Guid.Empty, errorId, null, (error, now) => MergeTicket(error, ticket, now), true, TICKETING_ACTOR_NAME);
+        if (!result.Successful && !string.Equals(result.Reason, NOTHING_TO_DO, StringComparison.Ordinal) && !string.Equals(result.Reason, Reasons.NOT_FOUND, StringComparison.Ordinal))
+        {
+            Logging.Log(LogLevel.Warning, $"{LOG_PREFIX} The ticket {ticket.TicketNumber} could not be applied to error {errorId}: {result.Reason}");
+        }
+
+        return result.Successful;
+    }
+
+    private string? MergeTicket(ErrorRecord error, TicketSnapshot ticket, long now)
+    {
+        if (ErrorLifecycle.IsFinal(error.Status) || ticket.Archived)
+        {
+            return NOTHING_TO_DO;
+        }
+
+        var changed = false;
+
+        // the history first says that there is a ticket, then what it did: the notification of a change follows the LAST event of the history
+        if (error.TicketGuid != ticket.TicketGuid)
+        {
+            error.AddEvent(ErrorEventTypes.TICKET_LINKED, Guid.Empty, TICKETING_ACTOR_NAME, now, text: ticket.TicketNumber);
+            error.TicketGuid = ticket.TicketGuid;
+            error.TicketNumber = ticket.TicketNumber;
+            changed = true;
+        }
+
+        if (!string.Equals(error.TicketStatus, ticket.Status, StringComparison.Ordinal))
+        {
+            error.TicketStatus = ticket.Status;
+            changed = true;
+        }
+
+        var target = TicketStatusMapping.GetTarget(error.Status, ticket.Status, ticket.AssigneeUserId is not null);
+        if (target is not null)
+        {
+            error.AddEvent(ErrorEventTypes.STATUS_CHANGED, Guid.Empty, TICKETING_ACTOR_NAME, now, "Ticket", error.Status.ToWire(), target.Value.ToWire(), ticket.TicketNumber);
+            error.Status = target.Value;
+            changed = true;
+        }
+
+        // the assignment comes last: the new assignee is told "assigned to you", the reporter who the handler is
+        if (error.AssigneeUserId != ticket.AssigneeUserId)
+        {
+            var assigneeName = ticket.AssigneeUserId is Guid assignee ? GetUserName(assignee) : string.Empty;
+            error.AddEvent(ErrorEventTypes.ASSIGNED, Guid.Empty, TICKETING_ACTOR_NAME, now, fromValue: NameOrNone(error.AssigneeName), toValue: NameOrNone(assigneeName));
+            error.AssigneeUserId = ticket.AssigneeUserId;
+            error.AssigneeName = assigneeName;
+            changed = true;
+        }
+
+        return changed ? null : NOTHING_TO_DO;
+    }
+
     public OperationResult<ErrorRecord> ChangeSeverity(Guid userId, Guid errorId, string? severity, int expectedVersion)
     {
         if (!Permissions.HasPermission(userId, Constants.Permissions.MANAGE_ERRORS))
@@ -507,7 +574,7 @@ public class ErrorService : INotificationStateStore
     /// The common path of every change of an existing error: lock the error, check the version, let <paramref name="mutate"/> change a copy
     /// (it returns a Reason to refuse), write the copy to ILP and only then replace the error in the index.
     /// </summary>
-    private OperationResult<ErrorRecord> Change(Guid userId, Guid errorId, int? expectedVersion, Func<ErrorRecord, long, string?> mutate, bool incrementVersion)
+    private OperationResult<ErrorRecord> Change(Guid userId, Guid errorId, int? expectedVersion, Func<ErrorRecord, long, string?> mutate, bool incrementVersion, string? actorName = null)
     {
         lock (ErrorLocks.GetOrAdd(errorId, _ => new object()))
         {
@@ -535,7 +602,7 @@ public class ErrorService : INotificationStateStore
             }
 
             updated.LastChangedAt = now;
-            updated.LastChangedByName = GetUserName(userId);
+            updated.LastChangedByName = actorName ?? GetUserName(userId);
 
             if (!Store.TryUpdate(updated))
             {
