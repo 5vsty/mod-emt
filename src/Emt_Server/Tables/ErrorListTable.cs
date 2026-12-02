@@ -31,7 +31,10 @@ public class ErrorListTable : IErrorObserver
     /// <summary>The number of the ticket of the ticketing module that handles the error.</summary>
     public const string TICKET_NUMBER = "TicketNumber";
 
-    /// <summary>The newest remark of the handling side (note, text of resolve/reject); the report page shows it to the reporter as "Anmerkung".</summary>
+    /// <summary>The last known status of that ticket (Open, InProgress, Done, or Archived when it is gone); the error list page decides on the "create ticket" button with it.</summary>
+    public const string TICKET_STATUS = "TicketStatus";
+
+    /// <summary>The newest remark of the handling side (note, text of resolve/reject); the error list page shows it as "Anmerkung".</summary>
     public const string NOTE = "Note";
     public const string NO_VALUE = "-";
 
@@ -50,6 +53,7 @@ public class ErrorListTable : IErrorObserver
         new(true, REPORTER_NAME),
         new(true, ASSIGNEE_NAME),
         new(true, TICKET_NUMBER),
+        new(true, TICKET_STATUS),
         new(true, NOTE),
     ];
 
@@ -66,6 +70,7 @@ public class ErrorListTable : IErrorObserver
         [REPORTER_NAME] = Text(error.ReporterName),
         [ASSIGNEE_NAME] = Text(error.AssigneeName),
         [TICKET_NUMBER] = Text(error.TicketNumber),
+        [TICKET_STATUS] = Text(error.TicketStatus),
         [NOTE] = Text(error.GetLatestNote()),
     };
 

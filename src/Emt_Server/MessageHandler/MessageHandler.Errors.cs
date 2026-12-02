@@ -82,12 +82,7 @@ internal partial class MessageHandler
         var reply = CreateResponse(response, token, message, true);
         reply["Errors"] = new JArray(result.Value!.Select(error => error.ToSummaryJson()));
 
-        // the report page shows the same errors in the user's own table
-        if (MyErrors.TryOpen(ctx.session.UserGuid, out var tableModelId))
-        {
-            reply["TableModelId"] = tableModelId.ToString();
-        }
-
+        // the page reads the list only: the per-user table is not opened here, so TableModelId is left out of the reply
         Send(ctx, reply);
     }
 

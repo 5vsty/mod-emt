@@ -150,22 +150,18 @@ public class TicketSyncTests
     }
 
     [TestMethod]
-    public void UT_TKT_08_Final_errors_archived_tickets_and_unknown_errors_are_left_alone()
+    public void UT_TKT_08_Final_errors_and_unknown_errors_are_left_alone()
     {
         var env = new TestEnvironment();
         var cancelled = env.Submit();
         Assert.IsTrue(env.Errors.Cancel(TestEnvironment.Anna, cancelled.Id, cancelled.Version, "reported by mistake").Successful);
-        var open = env.Submit(TestEnvironment.Chris);
 
         Assert.IsFalse(env.Errors.ApplyTicket(cancelled.Id, Ticket(TicketStatuses.DONE, TestEnvironment.Ben)), "cancelled");
-        Assert.IsFalse(env.Errors.ApplyTicket(open.Id, Ticket(TicketStatuses.DONE, TestEnvironment.Ben, archived: true)), "archived ticket");
+        Assert.IsFalse(env.Errors.ApplyTicket(cancelled.Id, Ticket(TicketStatuses.DONE, TestEnvironment.Ben, archived: true)), "cancelled, archived ticket");
         Assert.IsFalse(env.Errors.ApplyTicket(Guid.NewGuid(), Ticket(TicketStatuses.DONE, TestEnvironment.Ben)), "unknown error");
 
         Assert.IsTrue(env.Index.TryGet(cancelled.Id, out var stored));
         Assert.IsNull(stored.TicketGuid);
-        Assert.IsTrue(env.Index.TryGet(open.Id, out var untouched));
-        Assert.IsNull(untouched.TicketGuid);
-        Assert.AreEqual(ErrorStatus.New, untouched.Status);
     }
 
     [TestMethod]
@@ -214,12 +210,14 @@ public class TicketSyncTests
         var env = new TestEnvironment();
         var error = env.Submit();
         Assert.AreEqual("-", ErrorListTable.ToRow(error)[ErrorListTable.TICKET_NUMBER], "a value that is not set is a dash, for the filter");
+        Assert.AreEqual("-", ErrorListTable.ToRow(error)[ErrorListTable.TICKET_STATUS], "no ticket, no status");
         Assert.AreEqual(string.Empty, error.ToSummaryJson().Value<string>("TicketId"));
 
         _ = env.Errors.ApplyTicket(error.Id, Ticket(TicketStatuses.OPEN, TestEnvironment.Ben));
         Assert.IsTrue(env.Index.TryGet(error.Id, out var stored));
 
         Assert.AreEqual("TI00000001", ErrorListTable.ToRow(stored)[ErrorListTable.TICKET_NUMBER]);
+        Assert.AreEqual(TicketStatuses.OPEN, ErrorListTable.ToRow(stored)[ErrorListTable.TICKET_STATUS], "the row carries the ticket status");
         var summary = stored.ToSummaryJson();
         Assert.AreEqual(TicketGuid.ToString(), summary.Value<string>("TicketId"));
         Assert.AreEqual("TI00000001", summary.Value<string>("TicketNumber"));
@@ -265,9 +263,10 @@ public class TicketSyncTests
 
         public List<TicketReference> Tickets { get; } = [];
 
-        public bool TryReadTickets(out List<TicketReference> tickets)
+        public bool TryReadTickets(out List<TicketReference> tickets, out HashSet<Guid> presentGuids)
         {
             tickets = [.. Tickets];
+            presentGuids = Tickets.Select(t => t.Ticket.TicketGuid).ToHashSet();
             return Available;
         }
     }

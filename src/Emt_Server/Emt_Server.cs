@@ -246,7 +246,12 @@ public class EmtServer
         if (Config.TicketingEnabled)
         {
             // the status and the assignee of an error follow its ticket; without the ticketing module nothing happens (docs/TICKETING-INTEGRATION-PLAN.md, E1/E2)
-            new TicketWatcher(new IlpTicketSource(ilp), errors.ApplyTicket, StoppingToken).Start(ilp);
+            new TicketWatcher(
+                new IlpTicketSource(ilp),
+                errors.ApplyTicket,
+                StoppingToken,
+                () => index.GetLinkedToTickets().Select(e => new LinkedTicket(e.Id, e.TicketGuid!.Value, e.TicketNumber)).ToList(),
+                errors.ApplyTicketGone).Start(ilp);
             Logging.Log(LogLevel.Info, $"{LOG_PREFIX} The errors follow the tickets of the ticketing module");
         }
 

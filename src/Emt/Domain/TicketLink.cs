@@ -8,7 +8,7 @@ namespace FSDEV.MOD.Emt.Emt.Domain;
 /// <param name="TicketNumber">the number people see (TI00000001).</param>
 /// <param name="Status">Open, InProgress or Done, as the ticketing module writes it.</param>
 /// <param name="AssigneeUserId">the user the ticket is assigned to, null when it is not assigned.</param>
-/// <param name="Archived">an archived ticket is final, the error keeps what it knows.</param>
+/// <param name="Archived">an archived ticket is applied like any other (the ticketing module normally deletes it from ILP when it archives it).</param>
 public sealed record TicketSnapshot(Guid TicketGuid, string TicketNumber, string Status, Guid? AssigneeUserId, bool Archived);
 
 /// <summary>The status values of a ticket of the ticketing module.</summary>
@@ -17,6 +17,8 @@ public static class TicketStatuses
     public const string OPEN = "Open";
     public const string IN_PROGRESS = "InProgress";
     public const string DONE = "Done";
+    /// <summary>Not a status of the ticketing module: what the error shows when its ticket is gone (archived).</summary>
+    public const string ARCHIVED = "Archived";
 }
 
 /// <summary>

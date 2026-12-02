@@ -112,8 +112,21 @@ public class ErrorIndex
         {
             return ErrorsById.Values
                 .Where(e => e.ReporterUserId == userId && e.ReporterDismissedAt == 0 && (!ErrorLifecycle.IsFinal(e.Status) || e.FinalizedAt >= cutoff))
-                .OrderByDescending(e => e.ReportedAt)
+                .OrderBy(e => e.Status is ErrorStatus.New or ErrorStatus.Acknowledged or ErrorStatus.InProgress ? 0 : 1)
+                .ThenByDescending(e => e.ReportedAt)
                 .Take(maxCount)
+                .Select(e => e.Clone())
+                .ToList();
+        }
+    }
+
+    /// <summary>The errors that point to a ticket and are not final and whose ticket is not already gone (a resolved error is one too: its ticket is noted as gone, its status stays): the candidates for "the ticket is gone".</summary>
+    public List<ErrorRecord> GetLinkedToTickets()
+    {
+        lock (Lock)
+        {
+            return ErrorsById.Values
+                .Where(e => e.TicketGuid is not null && !string.Equals(e.TicketStatus, TicketStatuses.ARCHIVED, StringComparison.Ordinal) && !ErrorLifecycle.IsFinal(e.Status))
                 .Select(e => e.Clone())
                 .ToList();
         }

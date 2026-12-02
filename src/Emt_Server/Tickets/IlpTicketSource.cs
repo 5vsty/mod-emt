@@ -27,9 +27,10 @@ public sealed class IlpTicketSource : ITicketSource
         Ilp = ilp;
     }
 
-    public bool TryReadTickets(out List<TicketReference> tickets)
+    public bool TryReadTickets(out List<TicketReference> tickets, out HashSet<Guid> presentGuids)
     {
         tickets = [];
+        presentGuids = [];
         if (!Ilp.TryGetState(Constants.Ilp.Paths.TICKETS, out var root) || root is not DictionaryState<StringState, IBaseState> ticketStates)
         {
             return false;
@@ -37,6 +38,14 @@ public sealed class IlpTicketSource : ITicketSource
 
         foreach (var state in ticketStates.Values)
         {
+            // lenient: a ticket whose other fields are odd is still there
+            if (state is DictionaryState<StringState, IBaseState> ticketState
+                && ticketState.TryGetString(TICKET_GUID, out var guidText, logErrors: false)
+                && Guid.TryParse(guidText, out var presentGuid))
+            {
+                _ = presentGuids.Add(presentGuid);
+            }
+
             if (TryParse(state, out var reference))
             {
                 tickets.Add(reference);

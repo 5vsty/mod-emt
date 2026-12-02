@@ -13,6 +13,8 @@ public static class ErrorEventTypes
     public const string NOTE_ADDED = "NoteAdded";
     /// <summary>A ticket of the ticketing module points to the error (the text is the ticket number).</summary>
     public const string TICKET_LINKED = "TicketLinked";
+    /// <summary>The ticket of the error is gone from the ticketing module (archived or deleted; the text is the ticket number).</summary>
+    public const string TICKET_REMOVED = "TicketRemoved";
 }
 
 /// <summary>
@@ -78,6 +80,9 @@ public class ErrorRecord
     public Guid? TicketGuid { get; set; }
     public string TicketNumber { get; set; } = string.Empty;
     public string TicketStatus { get; set; } = string.Empty;
+    /// <summary>The assignee the ticket had when it was last read (what EMT sees of the ticket, apart from what a manager set in EMT); only meaningful when <see cref="TicketAssigneeKnown"/>. Errors saved before this field have none known.</summary>
+    public Guid? TicketAssigneeUserId { get; set; }
+    public bool TicketAssigneeKnown { get; set; }
 
     public int Version { get; set; }
     public List<ErrorEvent> Events { get; set; } = [];

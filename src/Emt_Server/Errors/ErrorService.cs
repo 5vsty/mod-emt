@@ -447,13 +447,61 @@ public class ErrorService : INotificationStateStore
         return result.Successful;
     }
 
-    private string? MergeTicket(ErrorRecord error, TicketSnapshot ticket, long now)
+    /// <summary>
+    /// The ticket of the error is gone from the ticketing module (it deletes a ticket when it archives it): the history says so, the ticket status is "Archived" and
+    /// the error is resolved. Checked again under the lock of the error. Returns false when the error is unknown, resolved, final or linked to another ticket.
+    /// </summary>
+    public bool ApplyTicketGone(Guid errorId, Guid ticketGuid, string ticketNumber)
     {
-        if (ErrorLifecycle.IsFinal(error.Status) || ticket.Archived)
+        var result = Change(Guid.Empty, errorId, null, (error, now) => MergeTicketGone(error, ticketGuid, ticketNumber, now), true, TICKETING_ACTOR_NAME);
+        if (!result.Successful && !string.Equals(result.Reason, NOTHING_TO_DO, StringComparison.Ordinal) && !string.Equals(result.Reason, Reasons.NOT_FOUND, StringComparison.Ordinal))
+        {
+            Logging.Log(LogLevel.Warning, $"{LOG_PREFIX} The removal of the ticket {ticketNumber} could not be applied to error {errorId}: {result.Reason}");
+        }
+
+        return result.Successful;
+    }
+
+    private static string? MergeTicketGone(ErrorRecord error, Guid ticketGuid, string ticketNumber, long now)
+    {
+        if (error.TicketGuid != ticketGuid || string.Equals(error.TicketStatus, TicketStatuses.ARCHIVED, StringComparison.Ordinal) || ErrorLifecycle.IsFinal(error.Status))
         {
             return NOTHING_TO_DO;
         }
 
+        // the status change comes last: the notification of a change follows the LAST event of the history
+        error.AddEvent(ErrorEventTypes.TICKET_REMOVED, Guid.Empty, TICKETING_ACTOR_NAME, now, text: ticketNumber);
+        var previousTicketStatus = error.TicketStatus;
+        error.TicketStatus = TicketStatuses.ARCHIVED;
+
+        // an error that is resolved already stays as it is, and so does one that a manager reopened after the ticket had said Done (the ticket said it before it vanished)
+        var ticketWasDone = string.Equals(previousTicketStatus, TicketStatuses.DONE, StringComparison.Ordinal);
+        if (error.Status == ErrorStatus.Resolved || ticketWasDone)
+        {
+            return null;
+        }
+
+        error.AddEvent(ErrorEventTypes.STATUS_CHANGED, Guid.Empty, TICKETING_ACTOR_NAME, now, "Ticket", error.Status.ToWire(), ErrorStatus.Resolved.ToWire(), ticketNumber);
+        error.Status = ErrorStatus.Resolved;
+        return null;
+    }
+
+    private string? MergeTicket(ErrorRecord error, TicketSnapshot ticket, long now)
+    {
+        if (ErrorLifecycle.IsFinal(error.Status))
+        {
+            return NOTHING_TO_DO;
+        }
+
+        // the ticket drives the status of the error only when the TICKET changes: a manager who reopens the error is not overruled by a ticket that stays as it is
+        // (the assignee of the TICKET is compared with the one seen last time, not with the assignee of the error, which a manager may have set in EMT;
+        // an error saved before that was recorded just takes the assignee of the ticket as seen, without a status change)
+        var linkChanged = error.TicketGuid != ticket.TicketGuid;
+        var assigneeSeen = error.TicketAssigneeKnown && !linkChanged;
+        var ticketAssigneeChanged = !assigneeSeen || error.TicketAssigneeUserId != ticket.AssigneeUserId;
+        var ticketChanged = linkChanged
+            || !string.Equals(error.TicketStatus, ticket.Status, StringComparison.Ordinal)
+            || (assigneeSeen && ticketAssigneeChanged);
         var changed = false;
 
         // the history first says that there is a ticket, then what it did: the notification of a change follows the LAST event of the history
@@ -471,7 +519,7 @@ public class ErrorService : INotificationStateStore
             changed = true;
         }
 
-        var target = TicketStatusMapping.GetTarget(error.Status, ticket.Status, ticket.AssigneeUserId is not null);
+        var target = ticketChanged ? TicketStatusMapping.GetTarget(error.Status, ticket.Status, ticket.AssigneeUserId is not null) : null;
         if (target is not null)
         {
             error.AddEvent(ErrorEventTypes.STATUS_CHANGED, Guid.Empty, TICKETING_ACTOR_NAME, now, "Ticket", error.Status.ToWire(), target.Value.ToWire(), ticket.TicketNumber);
@@ -480,12 +528,19 @@ public class ErrorService : INotificationStateStore
         }
 
         // the assignment comes last: the new assignee is told "assigned to you", the reporter who the handler is
-        if (error.AssigneeUserId != ticket.AssigneeUserId)
+        if (ticketAssigneeChanged && error.AssigneeUserId != ticket.AssigneeUserId && (assigneeSeen || ticket.AssigneeUserId is not null))
         {
             var assigneeName = ticket.AssigneeUserId is Guid assignee ? GetUserName(assignee) : string.Empty;
             error.AddEvent(ErrorEventTypes.ASSIGNED, Guid.Empty, TICKETING_ACTOR_NAME, now, fromValue: NameOrNone(error.AssigneeName), toValue: NameOrNone(assigneeName));
             error.AssigneeUserId = ticket.AssigneeUserId;
             error.AssigneeName = assigneeName;
+            changed = true;
+        }
+
+        if (!error.TicketAssigneeKnown || error.TicketAssigneeUserId != ticket.AssigneeUserId)
+        {
+            error.TicketAssigneeUserId = ticket.AssigneeUserId;
+            error.TicketAssigneeKnown = true;
             changed = true;
         }
 
@@ -596,13 +651,18 @@ public class ErrorService : INotificationStateStore
                 return OperationResult<ErrorRecord>.Fail(refusal);
             }
 
-            if (incrementVersion)
+            // a change that adds no event to the history (only bookkeeping of the ticket) keeps the version, so nobody who has the error open gets a conflict, and is no news for the notifications
+            var eventsAdded = updated.Events.Count > current.Events.Count;
+            if (incrementVersion && eventsAdded)
             {
                 updated.Version = current.Version + 1;
             }
 
-            updated.LastChangedAt = now;
-            updated.LastChangedByName = actorName ?? GetUserName(userId);
+            if (eventsAdded)
+            {
+                updated.LastChangedAt = now;
+                updated.LastChangedByName = actorName ?? GetUserName(userId);
+            }
 
             if (!Store.TryUpdate(updated))
             {
@@ -610,7 +670,7 @@ public class ErrorService : INotificationStateStore
             }
 
             Index.Set(updated);
-            Notify(updated, ErrorChangeType.Updated);
+            Notify(updated, eventsAdded ? ErrorChangeType.Updated : ErrorChangeType.Refreshed);
             return OperationResult<ErrorRecord>.Ok(updated);
         }
     }

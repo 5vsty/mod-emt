@@ -59,10 +59,10 @@ public class DeleteAndMyErrorsTableTests
     }
 
     [TestMethod]
-    public void UT_MY_02_Get_my_errors_opens_the_users_table_and_returns_its_model_id()
+    public void UT_MY_02_Get_my_errors_returns_the_list_and_opens_no_table()
     {
         var env = new TestEnvironment();
-        _ = env.Submit(TestEnvironment.Anna);
+        var error = env.Submit(TestEnvironment.Anna);
         var handler = new Emt_Server.MessageHandler.MessageHandler(env.Errors, env.Admin, env.MyErrors);
         handler.RegisterHandlers();
 
@@ -76,8 +76,25 @@ public class DeleteAndMyErrorsTableTests
 
         var modelId = MyErrorsTables.GetModelId(TestEnvironment.Anna);
         Assert.AreEqual(true, (bool?)response["Successful"]);
-        Assert.AreEqual(modelId.ToString(), (string?)response["TableModelId"]);
-        Assert.IsTrue(env.Fes.MessageHandlers.ContainsKey(modelId.ToString()), "the table listens for its model id");
+        Assert.AreEqual(1, ((JArray)response["Errors"]!).Count);
+        Assert.IsNull(response["TableModelId"], "the page does not use the table any more");
+        Assert.IsFalse(env.Fes.MessageHandlers.ContainsKey(modelId.ToString()), "no table is created by the poll");
+
+        // an error change does no work for a user who never opened a table
+        Assert.IsTrue(env.Errors.Cancel(TestEnvironment.Anna, error.Id, error.Version, "mistake").Successful);
+        Assert.IsFalse(env.Fes.MessageHandlers.ContainsKey(modelId.ToString()));
+    }
+
+    [TestMethod]
+    public void UT_MY_02b_Opening_the_table_directly_returns_its_model_id_and_registers_it()
+    {
+        var env = new TestEnvironment();
+        _ = env.Submit(TestEnvironment.Anna);
+
+        Assert.IsTrue(env.MyErrors.TryOpen(TestEnvironment.Anna, out var opened));
+
+        Assert.AreEqual(MyErrorsTables.GetModelId(TestEnvironment.Anna), opened);
+        Assert.IsTrue(env.Fes.MessageHandlers.ContainsKey(opened.ToString()), "the table listens for its model id");
     }
 
     [TestMethod]
