@@ -7,6 +7,8 @@ using FSDEV.MOD.Emt.Emt_Server.Errors;
 using FSDEV.MOD.Emt.Emt_Server.Security;
 using WorkstationPermissions = FSDEV.MOD.Emt.Emt.Workstations.WorkstationConstants.Permissions;
 using Reasons = FSDEV.MOD.Emt.Emt.Workstations.WorkstationConstants.Reasons;
+using H = FSDEV.MOD.Emt.Emt.Workstations.WorkstationConstants.History;
+using System.Globalization;
 
 namespace FSDEV.MOD.Emt.Emt_Server.Workstations;
 
@@ -44,6 +46,7 @@ public class WorkstationService
     private readonly EmtPermissionService Permissions;
     private readonly IClock Clock;
     private readonly CatalogStore? Catalog;
+    private readonly IErrorCodeGenerator? CodeGenerator;
     private readonly List<IWorkstationObserver> Observers = [];
 
     /// <summary>Own lock of the workstations, independent of the error part of EMT (05 § Performance & concurrency).</summary>
@@ -52,7 +55,11 @@ public class WorkstationService
     public WorkstationConfig Config { get; }
 
     /// <param name="catalog">The error code catalog of EMT; null = no error codes are offered and the ids are not checked.</param>
-    public WorkstationService(IWorkstationStore store, WorkstationIndex index, EmtPermissionService permissions, WorkstationConfig config, IClock clock, CatalogStore? catalog = null)
+    /// <param name="codeGenerator">
+    /// Where the code of a new workstation comes from (the IdManager series <see cref="WorkstationConstants.CODE_PREFIX"/>); a code in the
+    /// request is then ignored. null = the code of the request is used and checked (the behaviour before the IdManager).
+    /// </param>
+    public WorkstationService(IWorkstationStore store, WorkstationIndex index, EmtPermissionService permissions, WorkstationConfig config, IClock clock, CatalogStore? catalog = null, IErrorCodeGenerator? codeGenerator = null)
     {
         Store = store;
         Index = index;
@@ -60,6 +67,7 @@ public class WorkstationService
         Config = config;
         Clock = clock;
         Catalog = catalog;
+        CodeGenerator = codeGenerator;
     }
 
     /// <summary>The current display name of a user, null when unknown (the detail JSON then falls back to the stored name).</summary>
@@ -120,11 +128,23 @@ public class WorkstationService
         // default of 07 §3.3: Active
         var values = input with { Active = input.Active ?? true };
 
-        var errors = WorkstationValidator.Validate(values, true);
+        var errors = WorkstationValidator.Validate(values, CodeGenerator is null);
         AddReferenceErrors(errors, values.ErrorCodeIds ?? [], values.CurrentUserId, null);
         if (errors.Count > 0)
         {
             return WorkstationOperationResult<WorkstationCreateResult>.Invalid(errors);
+        }
+
+        if (CodeGenerator is not null)
+        {
+            // drawn before the write lock (the IdManager may take a few seconds); a number lost by a later failure is only a gap
+            if (!CodeGenerator.TryGenerate(out var generated))
+            {
+                Logging.Log(LogLevel.Error, $"{LOG_PREFIX} No code from the IdManager, the workstation is not created");
+                return WorkstationOperationResult<WorkstationCreateResult>.Fail(Reasons.UNAVAILABLE);
+            }
+
+            values = values with { Code = generated };
         }
 
         var now = Clock.UtcNowMs;
@@ -151,6 +171,7 @@ public class WorkstationService
                 Id = Guid.NewGuid(),
                 Code = CodeNormalizer.Normalize(values.Code),
                 CodeKey = codeKey,
+                Name = Trim(values.Name),
                 Active = values.Active!.Value,
                 Position = values.Position,
                 Description = Trim(values.Description),
@@ -163,6 +184,7 @@ public class WorkstationService
                 ChangedByName = userName,
                 ChangedAt = now,
                 Version = 1,
+                History = [WorkstationHistoryEntry.Event(now, userId, userName, WorkstationConstants.History.EVENT_CREATED)],
                 CreateRequestId = clientRequestId,
                 LastRequestId = clientRequestId,
             };
@@ -223,6 +245,7 @@ public class WorkstationService
             var values = new WorkstationInput
             {
                 Code = current.Code,
+                Name = input.Name ?? current.Name,
                 Active = input.Active ?? current.Active,
                 Position = input.PositionSent ? input.Position : current.Position,
                 PositionSent = input.PositionSent,
@@ -241,6 +264,7 @@ public class WorkstationService
             }
 
             updated = current.Clone();
+            updated.Name = Trim(values.Name);
             updated.Active = values.Active!.Value;
             updated.Position = values.Position;
             updated.Description = Trim(values.Description);
@@ -251,6 +275,13 @@ public class WorkstationService
             updated.ChangedAt = Clock.UtcNowMs;
             updated.Version = current.Version + 1;
             updated.LastRequestId = clientRequestId;
+
+            // a save that changes nothing visible adds no entry
+            var changes = DescribeChanges(current, updated);
+            if (changes.Count > 0)
+            {
+                updated.History = AppendHistory(current, WorkstationHistoryEntry.FieldChanges(updated.ChangedAt, userId, updated.ChangedByName, changes));
+            }
 
             if (!Store.TryUpdate(updated))
             {
@@ -353,6 +384,72 @@ public class WorkstationService
             errors.Add(new ValidationError(WorkstationConstants.Fields.CURRENT_USER_ID, WorkstationConstants.MessageKeys.USER_UNKNOWN));
         }
     }
+
+    // ---- history ----
+
+    /// <summary>The fields the window shows that differ, with the values as they read at this moment.</summary>
+    internal List<WorkstationHistoryChange> DescribeChanges(WorkstationRecord before, WorkstationRecord after)
+    {
+        var changes = new List<WorkstationHistoryChange>();
+
+        void AddIfDifferent(string field, string oldValue, string newValue)
+        {
+            if (!string.Equals(oldValue, newValue, StringComparison.Ordinal))
+            {
+                changes.Add(new WorkstationHistoryChange(field, oldValue, newValue));
+            }
+        }
+
+        AddIfDifferent(H.NAME, before.Name, after.Name);
+        AddIfDifferent(H.ACTIVE, before.Active.ToString(), after.Active.ToString());
+        AddIfDifferent(H.POSITION, FormatPosition(before.Position), FormatPosition(after.Position));
+        AddIfDifferent(H.DESCRIPTION, before.Description, after.Description);
+
+        if (!before.ErrorCodeIds.ToHashSet().SetEquals(after.ErrorCodeIds))
+        {
+            changes.Add(new WorkstationHistoryChange(H.ERROR_CODES, FormatErrorCodes(before.ErrorCodeIds), FormatErrorCodes(after.ErrorCodeIds)));
+        }
+
+        if (before.CurrentUserId != after.CurrentUserId)
+        {
+            changes.Add(new WorkstationHistoryChange(H.CURRENT_USER, FormatUser(before.CurrentUserId), FormatUser(after.CurrentUserId)));
+        }
+
+        return changes;
+    }
+
+    /// <summary>
+    /// The history with the new entry, the oldest dropped beyond <see cref="H.MAX_ENTRIES"/>. A workstation saved before the history
+    /// existed starts with the entries shown for it until now (its creation, its last change), so they are not lost.
+    /// </summary>
+    private static List<WorkstationHistoryEntry> AppendHistory(WorkstationRecord current, WorkstationHistoryEntry entry)
+    {
+        var history = current.History.Count > 0 ? [.. current.History] : Enumerable.Reverse(current.GetShownHistory()).ToList();
+        history.Add(entry);
+        return history.Count > H.MAX_ENTRIES ? history.Skip(history.Count - H.MAX_ENTRIES).ToList() : history;
+    }
+
+    /// <summary>"Hall / floor (X …, Y …)": the label alone would not show a move within the same hall and floor; '' = not placed.</summary>
+    private string FormatPosition(WorkstationPosition? position)
+    {
+        if (position is null)
+        {
+            return string.Empty;
+        }
+
+        var coordinates = string.Create(CultureInfo.InvariantCulture, $"X {position.X:0.#}, Y {position.Y:0.#}");
+        var label = Config.GetHallFloorLabel(position);
+        return label.Length > 0 ? $"{label} ({coordinates})" : coordinates;
+    }
+
+    /// <summary>The codes of the catalog, sorted; a code no longer in the catalog is the translation key of "removed error code".</summary>
+    private string FormatErrorCodes(IEnumerable<Guid> ids) =>
+        string.Join(", ", ids
+            .Select(id => Catalog is not null && Catalog.TryGet(id, out var code) ? code.Code : "WORKSTATION_ERROR_CODE_REMOVED")
+            .OrderBy(code => code, StringComparer.OrdinalIgnoreCase));
+
+    /// <summary>The name of the user at this moment; '' = nobody, the key of "unknown user" when UserManager does not know the user.</summary>
+    private string FormatUser(Guid? userId) => userId is Guid id ? ResolveUserName(id) ?? H.UNKNOWN_USER : string.Empty;
 
     private static string Trim(string? text) => text?.Trim() ?? string.Empty;
 }

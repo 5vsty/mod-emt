@@ -253,7 +253,7 @@ public class WorkstationMessageHandler
         input = new WorkstationInput();
         invalidField = string.Empty;
 
-        foreach (var field in new[] { Fields.CODE, Fields.DESCRIPTION })
+        foreach (var field in new[] { Fields.CODE, Fields.NAME, Fields.DESCRIPTION })
         {
             if (message.TryGetValue(field, out var token) && token.Type != JTokenType.String && token.Type != JTokenType.Null)
             {
@@ -293,6 +293,7 @@ public class WorkstationMessageHandler
         input = new WorkstationInput
         {
             Code = GetString(message, Fields.CODE),
+            Name = GetString(message, Fields.NAME),
             Active = active,
             Position = position,
             PositionSent = positionSent,

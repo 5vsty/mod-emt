@@ -18,6 +18,7 @@ public class WorkstationStoreTests
         Id = Guid.NewGuid(),
         Code = "WS-Pick-01",
         CodeKey = "WS-PICK-01",
+        Name = "Picking station 1",
         Active = false,
         Position = position,
         Description = "d",
@@ -30,6 +31,11 @@ public class WorkstationStoreTests
         ChangedByName = "mgr2",
         ChangedAt = 1_763_900_001_000,
         Version = 3,
+        History =
+        [
+            WorkstationHistoryEntry.Event(1_763_900_000_000, Env.Mgr1, "mgr1", WorkstationConstants.History.EVENT_CREATED),
+            WorkstationHistoryEntry.FieldChanges(1_763_900_001_000, Env.Mgr2, "mgr2", [new("Name", "", "Picking station 1"), new("Active", "True", "False")]),
+        ],
         CreateRequestId = "c1",
         LastRequestId = "u3",
     };
@@ -40,6 +46,12 @@ public class WorkstationStoreTests
     {
         foreach (var property in typeof(WorkstationRecord).GetProperties())
         {
+            if (property.GetValue(expected) is List<WorkstationHistoryEntry> expectedHistory)
+            {
+                Assert.AreEqual(WorkstationHistoryJson.Serialize(expectedHistory), WorkstationHistoryJson.Serialize((List<WorkstationHistoryEntry>)property.GetValue(actual)!), property.Name);
+                continue;
+            }
+
             if (property.GetValue(expected) is List<Guid> expectedIds)
             {
                 CollectionAssert.AreEqual(expectedIds, (List<Guid>)property.GetValue(actual)!, property.Name);
@@ -103,13 +115,30 @@ public class WorkstationStoreTests
     {
         var record = CreateRecord();
         var state = WorkstationIlpMapper.ToIlpState(record);
-        foreach (var key in new[] { "Name", "TypeId", "Status", "Notes" })
+        foreach (var key in new[] { "TypeId", "Status", "Notes" })
         {
             state[new StringState(key)] = new StringState("old");
         }
 
         Assert.IsTrue(WorkstationIlpMapper.TryParse(state, out var parsed));
         AssertSame(record, parsed);
+    }
+
+    /// <summary>
+    /// An earlier schema had a Name too (then removed); it means the same as the Name of today, so a workstation written then shows it
+    /// again. A record without the key has no name.
+    /// </summary>
+    [TestMethod]
+    public void UT_STORE_WS_04_The_name_of_the_earlier_schema_is_read_and_a_missing_name_is_empty()
+    {
+        var state = WorkstationIlpMapper.ToIlpState(CreateRecord());
+        state[new StringState("Name")] = new StringState("Packing old");
+        Assert.IsTrue(WorkstationIlpMapper.TryParse(state, out var parsed));
+        Assert.AreEqual("Packing old", parsed.Name);
+
+        _ = state.Remove(new StringState("Name"), out _);
+        Assert.IsTrue(WorkstationIlpMapper.TryParse(state, out parsed));
+        Assert.AreEqual(string.Empty, parsed.Name);
     }
 
     [TestMethod]

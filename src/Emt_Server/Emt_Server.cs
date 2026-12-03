@@ -274,7 +274,8 @@ public class EmtServer
             return false;
         }
 
-        _ = Workstations.WorkstationModule.TryStart(ilp, FsClient, permissions, Config, translations, clock, catalog);
+        // the codes of new workstations come from a series of their own in the IdManager (WS…)
+        _ = Workstations.WorkstationModule.TryStart(ilp, FsClient, permissions, Config, translations, clock, catalog, new IdManagerErrorCodeGenerator(StoppingToken, Emt.Workstations.WorkstationConstants.CODE_PREFIX));
 
         return true;
     }

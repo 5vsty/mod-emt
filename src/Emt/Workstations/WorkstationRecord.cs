@@ -15,6 +15,9 @@ public sealed class WorkstationRecord
     /// <summary><see cref="CodeNormalizer.ToKey"/> of <see cref="Code"/>, unique per site.</summary>
     public string CodeKey { get; init; } = string.Empty;
 
+    /// <summary>Free text name next to the code; optional ('' when none).</summary>
+    public string Name { get; set; } = string.Empty;
+
     public bool Active { get; set; } = true;
 
     /// <summary>null = not placed on the drawing.</summary>
@@ -37,6 +40,9 @@ public sealed class WorkstationRecord
 
     public long Version { get; set; }
 
+    /// <summary>What happened to the workstation, oldest first (at most <see cref="WorkstationConstants.History.MAX_ENTRIES"/>).</summary>
+    public List<WorkstationHistoryEntry> History { get; set; } = [];
+
     /// <summary>Token of the create request, a resent create returns this workstation (NFR-07).</summary>
     public string CreateRequestId { get; init; } = string.Empty;
 
@@ -48,6 +54,7 @@ public sealed class WorkstationRecord
         Id = Id,
         Code = Code,
         CodeKey = CodeKey,
+        Name = Name,
         Active = Active,
         Position = Position,
         Description = Description,
@@ -60,6 +67,7 @@ public sealed class WorkstationRecord
         ChangedByName = ChangedByName,
         ChangedAt = ChangedAt,
         Version = Version,
+        History = [.. History],
         CreateRequestId = CreateRequestId,
         LastRequestId = LastRequestId,
     };
@@ -87,6 +95,7 @@ public sealed class WorkstationRecord
             resolveName?.Invoke(userId) is { Length: > 0 } name ? name : IsIdText(storedName, userId) ? string.Empty : storedName;
 
         var json = ToSummaryJson(config);
+        json[WorkstationConstants.Fields.NAME] = Name;
         json[WorkstationConstants.Fields.DESCRIPTION] = Description;
         json[WorkstationConstants.Fields.ERROR_CODE_IDS] = new JArray(ErrorCodeIds.Select(id => id.ToString()));
         json[WorkstationConstants.Fields.CURRENT_USER_ID] = CurrentUserId is Guid currentUser ? new JValue(currentUser.ToString()) : JValue.CreateNull();
@@ -97,7 +106,30 @@ public sealed class WorkstationRecord
         json["ChangedBy"] = ChangedBy.ToString();
         json["ChangedByName"] = NameOf(ChangedBy, ChangedByName);
         json["ChangedAt"] = ChangedAt;
+        json[WorkstationConstants.Fields.HISTORY] = new JArray(GetShownHistory().Select(entry => WorkstationHistoryJson.ToJson(entry, NameOf(entry.UserId, entry.UserName))));
         return json;
+    }
+
+    /// <summary>
+    /// The history newest first. A workstation saved before the history existed has none: its creation and, if it was changed since,
+    /// its last change (without details) are shown instead.
+    /// </summary>
+    public List<WorkstationHistoryEntry> GetShownHistory()
+    {
+        if (History.Count > 0)
+        {
+            // stored in the order it happened; reversed rather than sorted, so entries of the same millisecond keep their order
+            return Enumerable.Reverse(History).ToList();
+        }
+
+        var shown = new List<WorkstationHistoryEntry>();
+        if (Version > 1)
+        {
+            shown.Add(WorkstationHistoryEntry.Event(ChangedAt, ChangedBy, ChangedByName, WorkstationConstants.History.EVENT_CHANGED));
+        }
+
+        shown.Add(WorkstationHistoryEntry.Event(CreatedAt, CreatedBy, CreatedByName, WorkstationConstants.History.EVENT_CREATED));
+        return shown;
     }
 
     /// <summary>Older versions stored the user id as the name when UserManager did not know the user; that is no name.</summary>

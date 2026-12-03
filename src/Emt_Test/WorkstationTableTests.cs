@@ -17,7 +17,7 @@ public class WorkstationTableTests
         var unplaced = env.Create("WS-QC-03");
 
         var columns = T.GetColumns().Select(column => column.Name).ToList();
-        CollectionAssert.AreEquivalent(new[] { "Code", "HallFloor", "Hall", "Active", "PosHall", "PosFloor", "PosX", "PosY", "PosZ", "Version" }, columns, "07 §4 (no Placed column any more)");
+        CollectionAssert.AreEquivalent(new[] { "Code", "Name", "HallFloor", "Hall", "Active", "PosHall", "PosFloor", "PosX", "PosY", "PosZ", "Version" }, columns, "07 §4 (no Placed column, Name added)");
         Assert.IsTrue(T.GetColumns().All(column => !column.UseForCsv), "no CSV export (BR-24)");
 
         var row = T.ToRow(placed, env.Config);
@@ -41,11 +41,11 @@ public class WorkstationTableTests
     }
 
     [TestMethod]
-    public void UT_TBL_02_Only_the_code_is_searchable_and_nothing_refers_to_the_structure()
+    public void UT_TBL_02_Only_code_and_name_are_searchable_and_nothing_refers_to_the_structure()
     {
         var columns = T.GetColumns();
 
-        CollectionAssert.AreEquivalent(new[] { "Code" }, columns.Where(column => !column.ExcludeFromFullTextSearch).Select(column => column.Name).ToArray());
+        CollectionAssert.AreEquivalent(new[] { "Code", "Name" }, columns.Where(column => !column.ExcludeFromFullTextSearch).Select(column => column.Name).ToArray());
         Assert.IsFalse(columns.Any(column => column.Name.Contains("Location", StringComparison.OrdinalIgnoreCase)), "no structure column");
         Assert.IsTrue(columns.All(column => !column.Translate));
     }

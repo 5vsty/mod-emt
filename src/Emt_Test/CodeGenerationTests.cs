@@ -7,6 +7,7 @@ namespace FSDEV.MOD.Emt.Emt_Test;
 internal class FakeCodeGenerator : IErrorCodeGenerator
 {
     public int Next { get; set; } = 10000001;
+    public string Prefix { get; set; } = "EC";
     public bool Fail { get; set; }
     public int Asked { get; private set; }
 
@@ -21,7 +22,7 @@ internal class FakeCodeGenerator : IErrorCodeGenerator
             return false;
         }
 
-        code = $"EC{Next++}";
+        code = $"{Prefix}{Next++}";
         return true;
     }
 }

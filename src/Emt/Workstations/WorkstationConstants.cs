@@ -23,6 +23,35 @@ public static class WorkstationConstants
         public static readonly IReadOnlyList<string> ALL = [READ, CREATE, EDIT, DELETE];
     }
 
+    /// <summary>
+    /// The code of a new workstation is drawn from this series of the IdManager (e.g. WS10000001), the user does not type it.
+    /// Workstations created before keep the code they were given.
+    /// </summary>
+    public const string CODE_PREFIX = "WS";
+
+    /// <summary>The history of a workstation (window section "History", shown like DeviceManager's history).</summary>
+    public static class History
+    {
+        /// <summary>Entries kept per workstation; the oldest are dropped.</summary>
+        public const int MAX_ENTRIES = 200;
+
+        public const string EVENT_CREATED = "WORKSTATION_HISTORY_CREATED";
+
+        /// <summary>Only shown for a workstation changed before the history existed (no details are known).</summary>
+        public const string EVENT_CHANGED = "WORKSTATION_HISTORY_CHANGED";
+
+        /// <summary>Value of the field CurrentUser when the user is not known to UserManager (a translation key, never the id).</summary>
+        public const string UNKNOWN_USER = "WORKSTATION_UNKNOWN_USER";
+
+        // FieldName of a change
+        public const string NAME = "Name";
+        public const string ACTIVE = "Active";
+        public const string POSITION = "Position";
+        public const string DESCRIPTION = "Description";
+        public const string ERROR_CODES = "ErrorCodes";
+        public const string CURRENT_USER = "CurrentUser";
+    }
+
     public static class Tables
     {
         public const string WORKSTATION_LIST = "8a008fdb-f5ab-4089-8157-a9a274413a14";
@@ -93,6 +122,7 @@ public static class WorkstationConstants
         public const string CODE_EXISTS = "WORKSTATION_CODE_EXISTS";
         public const string POSITION_INVALID = "WORKSTATION_POSITION_INVALID";
         public const string DESCRIPTION_TOO_LONG = "WORKSTATION_DESCRIPTION_TOO_LONG";
+        public const string NAME_TOO_LONG = "WORKSTATION_NAME_TOO_LONG";
         public const string ERROR_CODE_UNKNOWN = "WORKSTATION_ERROR_CODE_UNKNOWN";
         public const string USER_UNKNOWN = "WORKSTATION_USER_UNKNOWN";
     }
@@ -103,12 +133,14 @@ public static class WorkstationConstants
         public const string WORKSTATION_ID = "WorkstationId";
         public const string EXPECTED_VERSION = "ExpectedVersion";
         public const string CODE = "Code";
+        public const string NAME = "Name";
         public const string ACTIVE = "Active";
         public const string POSITION = "Position";
         public const string DESCRIPTION = "Description";
         public const string ERROR_CODE_IDS = "ErrorCodeIds";
         public const string CURRENT_USER_ID = "CurrentUserId";
         public const string CURRENT_USER_NAME = "CurrentUserName";
+        public const string HISTORY = "History";
     }
 
     /// <summary>03 § Data constraints v0.4 and 07 §3.3.</summary>
@@ -116,6 +148,7 @@ public static class WorkstationConstants
     {
         // The code length (1–20) is part of the pattern in CodeNormalizer.
         public const int DESCRIPTION_MAX_LENGTH = 1000;
+        public const int NAME_MAX_LENGTH = 100;
         public const int HALL_MAX_LENGTH = 100;
         public const int FLOOR_RANGE_MAX_LENGTH = 30;
         public const int Z_MIN = -10000;

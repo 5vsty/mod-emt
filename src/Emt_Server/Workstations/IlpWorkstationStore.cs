@@ -147,6 +147,8 @@ internal static class WorkstationIlpMapper
         public const string ID = "Id";
         public const string CODE = "Code";
         public const string CODE_KEY = "CodeKey";
+        /// <summary>Optional (records written before it have none).</summary>
+        public const string NAME = "Name";
         public const string ACTIVE = "Active";
         public const string POSITION = "Position";
         public const string DESCRIPTION = "Description";
@@ -154,6 +156,8 @@ internal static class WorkstationIlpMapper
         public const string ERROR_CODE_IDS = "ErrorCodeIds";
         /// <summary>The user id or "" for nobody; optional like <see cref="ERROR_CODE_IDS"/>.</summary>
         public const string CURRENT_USER_ID = "CurrentUserId";
+        /// <summary>The history as one JSON text (WorkstationHistoryJson); optional like the keys above.</summary>
+        public const string HISTORY = "History";
         public const string CREATED_BY = "CreatedBy";
         public const string CREATED_BY_NAME = "CreatedByName";
         public const string CREATED_AT = "CreatedAt";
@@ -185,10 +189,12 @@ internal static class WorkstationIlpMapper
     /// <summary>Writes the fields that can change into the state; only values that really differ are written.</summary>
     public static void ApplyMutableFields(DictionaryState<StringState, IBaseState> state, WorkstationRecord record)
     {
+        SetIfChanged(state, Keys.NAME, new StringState(record.Name));
         SetIfChanged(state, Keys.ACTIVE, new BoolState(record.Active));
         SetIfChanged(state, Keys.DESCRIPTION, new StringState(record.Description));
         SetIfChanged(state, Keys.ERROR_CODE_IDS, new StringState(string.Join(",", record.ErrorCodeIds)));
         SetIfChanged(state, Keys.CURRENT_USER_ID, new StringState(record.CurrentUserId?.ToString() ?? string.Empty));
+        SetIfChanged(state, Keys.HISTORY, new StringState(WorkstationHistoryJson.Serialize(record.History)));
         SetIfChanged(state, Keys.CHANGED_BY, new StringState(record.ChangedBy.ToString()));
         SetIfChanged(state, Keys.CHANGED_BY_NAME, new StringState(record.ChangedByName));
         SetIfChanged(state, Keys.CHANGED_AT, new LongState(record.ChangedAt));
@@ -299,6 +305,7 @@ internal static class WorkstationIlpMapper
             Id = workstationId,
             Code = code,
             CodeKey = codeKey,
+            Name = dict.TryGetString(Keys.NAME, out var name) ? name : string.Empty,
             Active = active,
             Position = position,
             Description = description,
@@ -311,6 +318,7 @@ internal static class WorkstationIlpMapper
             ChangedByName = changedByName,
             ChangedAt = changedAt,
             Version = version,
+            History = dict.TryGetString(Keys.HISTORY, out var history) ? WorkstationHistoryJson.Parse(history) : [],
             CreateRequestId = createRequestId,
             LastRequestId = lastRequestId,
         };

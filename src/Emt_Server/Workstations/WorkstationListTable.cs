@@ -16,6 +16,7 @@ public class WorkstationListTable : IWorkstationObserver
     private const string LOG_PREFIX = $"[{nameof(WorkstationListTable)}]";
 
     public const string CODE = "Code";
+    public const string NAME = "Name";
     public const string HALL_FLOOR = "HallFloor";
     public const string HALL = "Hall";
     public const string ACTIVE = "Active";
@@ -34,10 +35,11 @@ public class WorkstationListTable : IWorkstationObserver
         Config = config;
     }
 
-    /// <summary>No CSV export (BR-24): no column is used for CSV. Only the code is searched as full text.</summary>
+    /// <summary>No CSV export (BR-24): no column is used for CSV. Code and name are searched as full text.</summary>
     public static List<ColumnDefinitionAttribute> GetColumns() =>
     [
         new(false, CODE),
+        new(false, NAME),
         new(false, HALL_FLOOR, true),
         new(false, HALL, true),
         new(false, ACTIVE, true),
@@ -60,6 +62,7 @@ public class WorkstationListTable : IWorkstationObserver
         return new()
         {
             [CODE] = workstation.Code,
+            [NAME] = workstation.Name,
             [HALL_FLOOR] = config.GetHallFloorLabel(position),
             [HALL] = config.GetHallLabel(position),
             [ACTIVE] = ToFilterText(workstation.Active),

@@ -40,11 +40,12 @@ public sealed class WorkstationModule
     /// </summary>
     /// <returns>The module, or null if the workstations are disabled or could not even register a handler.</returns>
     /// <param name="catalog">The error code catalog of EMT, offered in the window (null = no error codes).</param>
-    public static WorkstationModule? TryStart(IClientController ilp, Client<EmtSession, EmtWebsocket> fsClient, EmtPermissionService permissions, EmtModuleConfig config, ITranslations translations, IClock clock, CatalogStore? catalog = null)
+    /// <param name="codeGenerator">Draws the codes of new workstations from the IdManager (null = the code of the request is used).</param>
+    public static WorkstationModule? TryStart(IClientController ilp, Client<EmtSession, EmtWebsocket> fsClient, EmtPermissionService permissions, EmtModuleConfig config, ITranslations translations, IClock clock, CatalogStore? catalog = null, IErrorCodeGenerator? codeGenerator = null)
     {
         try
         {
-            var module = Build(ilp, fsClient, permissions, config.JsonRepresentation, config.LiveUpdateDebounceMs, translations, clock, catalog);
+            var module = Build(ilp, fsClient, permissions, config.JsonRepresentation, config.LiveUpdateDebounceMs, translations, clock, catalog, codeGenerator);
             if (module is null)
             {
                 return null;
@@ -76,7 +77,7 @@ public sealed class WorkstationModule
     /// Creates the parts on the given clients without registering the FES handlers (used by <see cref="TryStart"/> and the tests).
     /// </summary>
     /// <returns>null if the block Workstation is missing or disabled; otherwise a module whose handler is in unavailable mode if a step failed.</returns>
-    internal static WorkstationModule? Build(IClientController ilp, FesClient fesClient, EmtPermissionService permissions, JObject moduleConfig, int debounceMs, ITranslations translations, IClock clock, CatalogStore? catalog = null)
+    internal static WorkstationModule? Build(IClientController ilp, FesClient fesClient, EmtPermissionService permissions, JObject moduleConfig, int debounceMs, ITranslations translations, IClock clock, CatalogStore? catalog = null, IErrorCodeGenerator? codeGenerator = null)
     {
         var config = WorkstationConfig.TryParse(moduleConfig);
         if (!config.Enabled)
@@ -89,7 +90,7 @@ public sealed class WorkstationModule
 
         try
         {
-            if (TryCreateParts(ilp, fesClient, permissions, config, debounceMs, translations, clock, catalog, subscribers, out var service, out var table))
+            if (TryCreateParts(ilp, fesClient, permissions, config, debounceMs, translations, clock, catalog, codeGenerator, subscribers, out var service, out var table))
             {
                 return new WorkstationModule(new WorkstationMessageHandler(service, permissions, subscribers, config), service, table, subscribers);
             }
@@ -104,7 +105,7 @@ public sealed class WorkstationModule
     }
 
     private static bool TryCreateParts(IClientController ilp, FesClient fesClient, EmtPermissionService permissions, WorkstationConfig config, int debounceMs, ITranslations translations, IClock clock,
-        CatalogStore? catalog, WorkstationSubscriberRegistry subscribers, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out WorkstationService? service, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out WorkstationListTable? table)
+        CatalogStore? catalog, IErrorCodeGenerator? codeGenerator, WorkstationSubscriberRegistry subscribers, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out WorkstationService? service, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out WorkstationListTable? table)
     {
         service = null;
         table = null;
@@ -135,7 +136,7 @@ public sealed class WorkstationModule
 
         listTable.Load(index.GetAll());
 
-        var workstations = new WorkstationService(store, index, permissions, config, clock, catalog);
+        var workstations = new WorkstationService(store, index, permissions, config, clock, catalog, codeGenerator);
         workstations.AddObserver(listTable);
         workstations.AddObserver(new WorkstationPushService(new FesWorkstationSender(fesClient), subscribers, workstations.CanRead, config));
 

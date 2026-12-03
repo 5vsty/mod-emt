@@ -12,6 +12,7 @@ namespace FSDEV.MOD.Emt.Emt.Workstations;
 public sealed record WorkstationInput
 {
     public string? Code { get; init; }
+    public string? Name { get; init; }
     public bool? Active { get; init; }
     public WorkstationPosition? Position { get; init; }
     public bool PositionSent { get; init; }
@@ -55,6 +56,7 @@ public static class WorkstationValidator
             errors.Add(new(Fields.POSITION, Keys.POSITION_INVALID));
         }
 
+        AddIfTooLong(errors, input.Name, Limits.NAME_MAX_LENGTH, Fields.NAME, Keys.NAME_TOO_LONG);
         AddIfTooLong(errors, input.Description, Limits.DESCRIPTION_MAX_LENGTH, Fields.DESCRIPTION, Keys.DESCRIPTION_TOO_LONG);
 
         return errors;
