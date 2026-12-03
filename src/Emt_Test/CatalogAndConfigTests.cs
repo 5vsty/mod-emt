@@ -301,7 +301,7 @@ public class CatalogAndConfigTests
     }
 
     [TestMethod]
-    public void UT_CFG_02_The_status_colours_come_to_the_frontend_with_defaults_and_a_site_can_change_single_ones()
+    public void UT_CFG_02_The_status_tones_come_to_the_frontend_with_defaults_and_a_site_can_change_single_ones()
     {
         var ilpConfig = new JObject
         {
@@ -310,17 +310,19 @@ public class CatalogAndConfigTests
             ["StatusColors"] = new JObject
             {
                 ["NEW"] = "warning",
-                ["CLOSED"] = new JObject { ["Background"] = "#112233", ["Text"] = "#ffffff" },
+                ["CLOSED"] = "error",
+                ["REJECTED"] = new JObject { ["Background"] = "#112233", ["Text"] = "#ffffff" },
             },
         };
 
-        Assert.IsTrue(ModuleConfig.TryCreate(Guid.NewGuid(), ilpConfig, DefaultConfig(), out var config));
+        Assert.IsTrue(ModuleConfig.TryCreate(Guid.NewGuid(), ilpConfig, DefaultConfig(), out var config), "an entry that is not a tone does not make the config invalid");
 
         var colors = (JObject)config.JsonRepresentation["StatusColors"]!;
         Assert.AreEqual("warning", (string?)colors["NEW"], "changed by the site");
-        Assert.AreEqual("#112233", (string?)colors["CLOSED"]!["Background"], "own colours");
+        Assert.AreEqual("error", (string?)colors["CLOSED"], "changed by the site");
+        Assert.AreEqual("warning", (string?)colors["ACKNOWLEDGED"], "default stays");
         Assert.AreEqual("info", (string?)colors["IN_PROGRESS"], "default stays");
-        Assert.AreEqual("warning", (string?)colors["ACKNOWLEDGED"], "acknowledged and in progress differ");
+        Assert.AreEqual("#112233", (string?)colors["REJECTED"]!["Background"], "passed on as it is; the frontend decides to ignore it");
         foreach (var status in new[] { "NEW", "ACKNOWLEDGED", "IN_PROGRESS", "RESOLVED", "CLOSED", "REJECTED", "CANCELLED" })
         {
             Assert.IsNotNull(colors[status], status);

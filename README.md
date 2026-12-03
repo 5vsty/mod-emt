@@ -36,7 +36,7 @@ The module is **inactive by default** (`Active: false`): it then only sends `Loa
 | `List.LiveUpdateDebounceMs` | `1000` |
 | `ReportPage.TileFields` | what a tile of the operator page shows, in this order, at most 3 of `Title`, `Code`, `Status`, `ReportedAt`, `ErrorNumber` (the last three belong to the newest open error of the code); default `["Status", "Title"]` (the status chip above the title); unknown names are ignored, an empty list gives the default |
 | `ReportPage.ColoredTiles` | statuses in which a tile of the operator page takes the colour of the status (`StatusColors`) as background; in any other status it stays white; default `["NEW", "ACKNOWLEDGED", "IN_PROGRESS"]` |
-| `StatusColors` | the colour of a status on every screen (error list, error detail, operator tiles and table), so a status always looks alike; one entry per status: a tone (`neutral`, `info`, `success`, `warning`, `error`) or `{ "Background": "#...", "Text": "#..." }`; a missing status keeps its default (NEW success = green, ACKNOWLEDGED warning, IN_PROGRESS info, RESOLVED / CLOSED / REJECTED / CANCELLED neutral) |
+| `StatusColors` | the colour of a status on every screen (error list, error detail, operator tiles and table), so a status always looks alike; one entry per status, the name of a tone: `neutral`, `info`, `success`, `warning` or `error` (any other entry, e.g. own colours such as `{ "Background": "#...", "Text": "#..." }`, is ignored by the frontend and the default tone of that status is used); a missing status keeps its default (NEW success = green, ACKNOWLEDGED warning, IN_PROGRESS info, RESOLVED / CLOSED / REJECTED / CANCELLED neutral) |
 
 ## Notifications
 
