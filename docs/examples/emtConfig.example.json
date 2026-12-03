@@ -31,7 +31,7 @@
       "RESOLVED": "neutral",
       "CLOSED": "neutral",
       "REJECTED": "neutral",
-      "CANCELLED": { "Background": "#e0e0e0", "Text": "#333333" }
+      "CANCELLED": "neutral"
     },
     "ReportPage": {
       "TileFields": ["Status", "Title"],
