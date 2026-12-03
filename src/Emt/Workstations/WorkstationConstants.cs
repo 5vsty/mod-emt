@@ -125,6 +125,12 @@ public static class WorkstationConstants
         public const string NAME_TOO_LONG = "WORKSTATION_NAME_TOO_LONG";
         public const string ERROR_CODE_UNKNOWN = "WORKSTATION_ERROR_CODE_UNKNOWN";
         public const string USER_UNKNOWN = "WORKSTATION_USER_UNKNOWN";
+
+        /// <summary>
+        /// The user is already the current user of another workstation (BR-02, FEATURE-2026-003); the response names that workstation in
+        /// <see cref="Fields.ASSIGNED_WORKSTATION_CODE"/> and <see cref="Fields.ASSIGNED_WORKSTATION_NAME"/>.
+        /// </summary>
+        public const string USER_ALREADY_ASSIGNED = "WORKSTATION_USER_ALREADY_ASSIGNED";
     }
 
     /// <summary>Field names used in ValidationErrors[].Field and in the payloads.</summary>
@@ -141,6 +147,10 @@ public static class WorkstationConstants
         public const string CURRENT_USER_ID = "CurrentUserId";
         public const string CURRENT_USER_NAME = "CurrentUserName";
         public const string HISTORY = "History";
+
+        /// <summary>Only in a response rejected with <see cref="MessageKeys.USER_ALREADY_ASSIGNED"/>: the workstation the user is assigned to.</summary>
+        public const string ASSIGNED_WORKSTATION_CODE = "AssignedWorkstationCode";
+        public const string ASSIGNED_WORKSTATION_NAME = "AssignedWorkstationName";
     }
 
     /// <summary>03 § Data constraints v0.4 and 07 §3.3.</summary>

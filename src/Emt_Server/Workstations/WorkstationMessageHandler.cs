@@ -417,6 +417,13 @@ public class WorkstationMessageHandler
             response["ConflictByName"] = result.ConflictByName;
         }
 
+        // BR-02 (FEATURE-2026-003): the workstation the user is already assigned to
+        if (result.AssignedWorkstationCode is not null)
+        {
+            response[Fields.ASSIGNED_WORKSTATION_CODE] = result.AssignedWorkstationCode;
+            response[Fields.ASSIGNED_WORKSTATION_NAME] = result.AssignedWorkstationName ?? string.Empty;
+        }
+
         return response;
     }
 

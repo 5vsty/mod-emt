@@ -86,4 +86,42 @@ public class WorkstationIndex
             return ById.Values.OrderBy(record => record.CodeKey, StringComparer.Ordinal).Select(record => record.Clone()).ToList();
         }
     }
+
+    /// <summary>
+    /// The error codes of the active workstations the user is the current user of (FEATURE-2026-003, BR-05); several workstations (data
+    /// written before BR-02) give the union (EX-07). null = the user is at no active workstation.
+    /// </summary>
+    public HashSet<Guid>? GetAssignedErrorCodeIds(Guid userId)
+    {
+        lock (Lock)
+        {
+            HashSet<Guid>? codeIds = null;
+            foreach (var record in ById.Values)
+            {
+                if (record.Active && record.CurrentUserId == userId)
+                {
+                    codeIds ??= [];
+                    codeIds.UnionWith(record.ErrorCodeIds);
+                }
+            }
+
+            return codeIds;
+        }
+    }
+
+    /// <summary>
+    /// BR-02 (FEATURE-2026-003): another workstation — active or not (OQ-01) — the user is the current user of; the first by code.
+    /// </summary>
+    /// <param name="exceptWorkstationId">The workstation being saved, it does not count.</param>
+    public bool TryGetOtherAssignedTo(Guid userId, Guid? exceptWorkstationId, [NotNullWhen(true)] out WorkstationRecord? other)
+    {
+        lock (Lock)
+        {
+            other = ById.Values
+                .Where(candidate => candidate.CurrentUserId == userId && candidate.Id != exceptWorkstationId)
+                .OrderBy(candidate => candidate.CodeKey, StringComparer.Ordinal)
+                .FirstOrDefault()?.Clone();
+            return other is not null;
+        }
+    }
 }

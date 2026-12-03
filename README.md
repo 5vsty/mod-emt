@@ -106,6 +106,20 @@ The position is chosen in the "Workstation" view mode of the Visualization and s
 facility structure (`Config/structure.json`, `Config/project.json`, IlpParser). The seed files in `src/Emt/ModuleConfig/DefaultConfigJson/`
 contain the block (enabled, as a sample for a site) and the scope with the four permissions; putting them on ILP is done per site.
 
+### Error codes of a workstation and the report page (FEATURE-2026-003)
+
+- **One workstation per user**: `funcCreateWorkstation` / `funcUpdateWorkstation` reject a user who is already the current user of another
+  workstation (active or not) with `ValidationFailed`, `ValidationErrors: [{ Field: "CurrentUserId", MessageKey: "WORKSTATION_USER_ALREADY_ASSIGNED" }]`
+  and `AssignedWorkstationCode` / `AssignedWorkstationName`. Only a newly set or changed user is checked: removing the user or saving
+  with the same user always works (old data with a user on two workstations stays readable). An error code may be on several workstations.
+- **Report page**: a user who is the current user of an active workstation gets only its active codes in `funcGetReportFormData`
+  (never "other"), with `WorkstationScoped: true`; `funcSubmitError` rejects any other code with `Reason: "ErrorCodeNotAssigned"` (no error,
+  no notification). Users at no active workstation, and every user while `Workstation.Enabled` is `false`, get every code as before
+  (`WorkstationScoped: false`). The user always comes from the session; the reporter needs no workstation permission.
+- **Fail closed**: with `Workstation.Enabled: true` but workstations that could not be started (ILP not readable), the report form and the
+  report answer `Unavailable` for **every** user until EMT is restarted with working workstations (a warning is logged at the start). The
+  error list and handling errors are not affected.
+
 ## Known limitations
 
 - Notifications are optional and off by default, see "Notifications" above.

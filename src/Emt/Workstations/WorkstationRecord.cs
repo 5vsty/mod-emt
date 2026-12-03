@@ -81,6 +81,8 @@ public sealed class WorkstationRecord
         [WorkstationConstants.Fields.POSITION] = Position?.ToJson() ?? (JToken)JValue.CreateNull(),
         ["HallLabel"] = config.GetHallLabel(Position),
         ["FloorLabel"] = config.GetFloorLabel(Position),
+        // lets the error code window list the workstations that use a code without loading every workstation
+        [WorkstationConstants.Fields.ERROR_CODE_IDS] = new JArray(ErrorCodeIds.Select(id => id.ToString())),
         ["Version"] = Version,
     };
 

@@ -17,7 +17,8 @@ public record SubmitResult(ErrorRecord Error, bool Duplicate, bool NoManagersCon
 /// <param name="CodeDescription">the description of the error code as it is now in the catalog (it explains the problem; a change in the catalog shows on every error of the code).</param>
 public record ErrorDetailResult(ErrorRecord Error, List<ErrorAction> AllowedActions, string CodeDescription = "");
 
-public record ReportFormData(List<ErrorCode> Codes, IReadOnlyList<LocationOption> Locations, bool NoActiveCodes, bool LocationEnabled = true);
+/// <param name="WorkstationScoped">true = the codes are the codes of the user's workstation (FEATURE-2026-003, FR-08).</param>
+public record ReportFormData(List<ErrorCode> Codes, IReadOnlyList<LocationOption> Locations, bool NoActiveCodes, bool LocationEnabled = true, bool WorkstationScoped = false);
 
 /// <summary>
 /// The business logic of the errors. Every operation checks the permission of the calling user itself, the user always comes from
@@ -47,6 +48,9 @@ public class ErrorService : INotificationStateStore
 
     private readonly bool LocationEnabled;
 
+    /// <summary>Which codes a user may report (FEATURE-2026-003); null = every code, as before the workstations had codes.</summary>
+    private IReportCodeScope? ReportScope;
+
     /// <param name="locationEnabled">false = the facility structure is never read and a report needs no location (config Location.Enabled).</param>
     public ErrorService(IErrorStore store, ErrorIndex index, IErrorNumberSource sequence, CatalogStore catalog, LocationProvider locations, EmtPermissionService permissions, IClock clock, bool locationEnabled = true)
     {
@@ -61,6 +65,14 @@ public class ErrorService : INotificationStateStore
     }
 
     public void AddObserver(IErrorObserver observer) => Observers.Add(observer);
+
+    /// <summary>
+    /// Limits the report form and the report to the codes of the user's workstation (ADR-02). Set once during the start, before FES passes
+    /// on any message; without it every code can be reported.
+    /// </summary>
+    public void UseReportCodeScope(IReportCodeScope scope) => ReportScope = scope;
+
+    private ReportCodeScope GetReportScope(Guid userId) => ReportScope?.GetFor(userId) ?? ReportCodeScope.All;
 
     public bool TryGet(Guid errorId, [NotNullWhen(true)] out ErrorRecord? error)
     {
@@ -107,6 +119,12 @@ public class ErrorService : INotificationStateStore
             return OperationResult<ReportFormData>.Fail(Reasons.FORBIDDEN);
         }
 
+        var scope = GetReportScope(userId);
+        if (scope.Kind == ReportScopeKind.Unavailable)
+        {
+            return OperationResult<ReportFormData>.Fail(Reasons.UNAVAILABLE);
+        }
+
         IReadOnlyList<LocationOption> locations = [];
         if (LocationEnabled && !Locations.TryGetAll(out locations!))
         {
@@ -114,7 +132,14 @@ public class ErrorService : INotificationStateStore
         }
 
         var codes = Catalog.GetActiveForReport();
-        return OperationResult<ReportFormData>.Ok(new ReportFormData(codes, locations, codes.Count == 0, LocationEnabled));
+        var workstationScoped = scope.Kind == ReportScopeKind.Assigned;
+        if (workstationScoped)
+        {
+            // the codes of the user's workstation that are active; "other" is never one of them (FR-06, BR-06, BR-07)
+            codes = codes.Where(code => !code.IsOther && scope.CodeIds.Contains(code.Id)).ToList();
+        }
+
+        return OperationResult<ReportFormData>.Ok(new ReportFormData(codes, locations, codes.Count == 0, LocationEnabled, workstationScoped));
     }
 
     public OperationResult<SubmitResult> Submit(Guid userId, Guid clientRequestId, string? locationId, Guid errorCodeId, string? description)
@@ -152,6 +177,19 @@ public class ErrorService : INotificationStateStore
         if (!code.Active)
         {
             return OperationResult<SubmitResult>.Fail(Reasons.ERROR_CODE_INACTIVE);
+        }
+
+        // checked again here, so a code that is not offered cannot be reported directly either (FR-09, NFR-01); the same codes as the form
+        var scope = GetReportScope(userId);
+        if (scope.Kind == ReportScopeKind.Unavailable)
+        {
+            return OperationResult<SubmitResult>.Fail(Reasons.UNAVAILABLE);
+        }
+
+        if (scope.Kind == ReportScopeKind.Assigned && (code.IsOther || !scope.CodeIds.Contains(code.Id)))
+        {
+            Logging.Log(LogLevel.Info, $"{LOG_PREFIX}[{nameof(Submit)}] Report of user {userId} rejected: error code {code.Code} is not assigned to the user's workstation");
+            return OperationResult<SubmitResult>.Fail(Reasons.ERROR_CODE_NOT_ASSIGNED);
         }
 
         // without the location switch no structure is read, the error just has no location

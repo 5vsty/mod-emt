@@ -27,12 +27,16 @@ public sealed class WorkstationModule
     public WorkstationListTable? Table { get; }
     public WorkstationSubscriberRegistry Subscribers { get; }
 
-    private WorkstationModule(WorkstationMessageHandler handler, WorkstationService? service, WorkstationListTable? table, WorkstationSubscriberRegistry subscribers)
+    /// <summary>The codes a user may report (FEATURE-2026-003), on the same index as <see cref="Service"/>; null without <see cref="Service"/>.</summary>
+    public IReportCodeScope? ReportScope { get; }
+
+    private WorkstationModule(WorkstationMessageHandler handler, WorkstationService? service, WorkstationListTable? table, WorkstationSubscriberRegistry subscribers, IReportCodeScope? reportScope)
     {
         Handler = handler;
         Service = service;
         Table = table;
         Subscribers = subscribers;
+        ReportScope = reportScope;
     }
 
     /// <summary>
@@ -90,9 +94,9 @@ public sealed class WorkstationModule
 
         try
         {
-            if (TryCreateParts(ilp, fesClient, permissions, config, debounceMs, translations, clock, catalog, codeGenerator, subscribers, out var service, out var table))
+            if (TryCreateParts(ilp, fesClient, permissions, config, debounceMs, translations, clock, catalog, codeGenerator, subscribers, out var service, out var table, out var reportScope))
             {
-                return new WorkstationModule(new WorkstationMessageHandler(service, permissions, subscribers, config), service, table, subscribers);
+                return new WorkstationModule(new WorkstationMessageHandler(service, permissions, subscribers, config), service, table, subscribers, reportScope);
             }
         }
         catch (Exception exception)
@@ -101,14 +105,16 @@ public sealed class WorkstationModule
         }
 
         Logging.Log(LogLevel.Error, $"{LOG_PREFIX} The workstations are unavailable, every request is answered with Unavailable");
-        return new WorkstationModule(new WorkstationMessageHandler(null, permissions, subscribers, config), null, null, subscribers);
+        return new WorkstationModule(new WorkstationMessageHandler(null, permissions, subscribers, config), null, null, subscribers, null);
     }
 
     private static bool TryCreateParts(IClientController ilp, FesClient fesClient, EmtPermissionService permissions, WorkstationConfig config, int debounceMs, ITranslations translations, IClock clock,
-        CatalogStore? catalog, IErrorCodeGenerator? codeGenerator, WorkstationSubscriberRegistry subscribers, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out WorkstationService? service, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out WorkstationListTable? table)
+        CatalogStore? catalog, IErrorCodeGenerator? codeGenerator, WorkstationSubscriberRegistry subscribers, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out WorkstationService? service, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out WorkstationListTable? table,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out WorkstationReportScope? reportScope)
     {
         service = null;
         table = null;
+        reportScope = null;
 
         var store = new IlpWorkstationStore(ilp);
         if (!store.TryEnsureRoots())
@@ -143,6 +149,7 @@ public sealed class WorkstationModule
         Logging.Log(LogLevel.Info, $"{LOG_PREFIX} {index.Count} workstations loaded");
         service = workstations;
         table = listTable;
+        reportScope = new WorkstationReportScope(index);
         return true;
     }
 }

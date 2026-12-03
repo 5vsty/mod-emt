@@ -14,6 +14,10 @@ public sealed class WorkstationOperationResult<T>
     public IReadOnlyList<ValidationError> ValidationErrors { get; private init; } = [];
     public string? ConflictByName { get; private init; }
 
+    /// <summary>Set with <see cref="UserAlreadyAssigned"/> only: code and name ('' when none) of the workstation the user is assigned to.</summary>
+    public string? AssignedWorkstationCode { get; private init; }
+    public string? AssignedWorkstationName { get; private init; }
+
     public static WorkstationOperationResult<T> Ok(T value) => new() { Value = value };
 
     public static WorkstationOperationResult<T> Fail(string reason, params ValidationError[] errors) => new() { Reason = reason, ValidationErrors = errors };
@@ -21,4 +25,13 @@ public sealed class WorkstationOperationResult<T>
     public static WorkstationOperationResult<T> Invalid(IReadOnlyList<ValidationError> errors) => new() { Reason = WorkstationConstants.Reasons.VALIDATION_FAILED, ValidationErrors = errors };
 
     public static WorkstationOperationResult<T> Conflicted(string byName) => new() { Reason = WorkstationConstants.Reasons.CONFLICT, ConflictByName = byName };
+
+    /// <summary>BR-02: the user is already the current user of the workstation with this code and name.</summary>
+    public static WorkstationOperationResult<T> UserAlreadyAssigned(string code, string name) => new()
+    {
+        Reason = WorkstationConstants.Reasons.VALIDATION_FAILED,
+        ValidationErrors = [new ValidationError(WorkstationConstants.Fields.CURRENT_USER_ID, WorkstationConstants.MessageKeys.USER_ALREADY_ASSIGNED)],
+        AssignedWorkstationCode = code,
+        AssignedWorkstationName = name,
+    };
 }

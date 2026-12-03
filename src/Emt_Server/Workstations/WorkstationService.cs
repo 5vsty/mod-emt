@@ -8,6 +8,7 @@ using FSDEV.MOD.Emt.Emt_Server.Security;
 using WorkstationPermissions = FSDEV.MOD.Emt.Emt.Workstations.WorkstationConstants.Permissions;
 using Reasons = FSDEV.MOD.Emt.Emt.Workstations.WorkstationConstants.Reasons;
 using H = FSDEV.MOD.Emt.Emt.Workstations.WorkstationConstants.History;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 
 namespace FSDEV.MOD.Emt.Emt_Server.Workstations;
@@ -135,6 +136,12 @@ public class WorkstationService
             return WorkstationOperationResult<WorkstationCreateResult>.Invalid(errors);
         }
 
+        // BR-02 checked early as well, so the usual rejection does not use up a number of the IdManager; the check under the lock decides
+        if (IsAssignedElsewhere(values.CurrentUserId, null, out var assigned))
+        {
+            return WorkstationOperationResult<WorkstationCreateResult>.UserAlreadyAssigned(assigned.Code, assigned.Name);
+        }
+
         if (CodeGenerator is not null)
         {
             // drawn before the write lock (the IdManager may take a few seconds); a number lost by a later failure is only a gap
@@ -158,6 +165,12 @@ public class WorkstationService
             if (Index.TryGetByCreateRequestId(clientRequestId, out created))
             {
                 return WorkstationOperationResult<WorkstationCreateResult>.Ok(new WorkstationCreateResult(created, true));
+            }
+
+            // BR-02 under the lock: two parallel saves cannot both assign the same user
+            if (IsAssignedElsewhere(values.CurrentUserId, null, out assigned))
+            {
+                return WorkstationOperationResult<WorkstationCreateResult>.UserAlreadyAssigned(assigned.Code, assigned.Name);
             }
 
             var codeKey = CodeNormalizer.ToKey(values.Code);
@@ -261,6 +274,12 @@ public class WorkstationService
             if (errors.Count > 0)
             {
                 return WorkstationOperationResult<WorkstationRecord>.Invalid(errors);
+            }
+
+            // BR-02 only when the user is newly set or changed: removing the user or keeping it is never checked (EX-07)
+            if (values.CurrentUserId != current.CurrentUserId && IsAssignedElsewhere(values.CurrentUserId, current.Id, out var assigned))
+            {
+                return WorkstationOperationResult<WorkstationRecord>.UserAlreadyAssigned(assigned.Code, assigned.Name);
             }
 
             updated = current.Clone();
@@ -383,6 +402,23 @@ public class WorkstationService
         {
             errors.Add(new ValidationError(WorkstationConstants.Fields.CURRENT_USER_ID, WorkstationConstants.MessageKeys.USER_UNKNOWN));
         }
+    }
+
+    /// <summary>
+    /// BR-02 (FEATURE-2026-003): a user is the current user of one workstation at most. Every other workstation counts, an inactive one
+    /// as well (OQ-01), so switching a workstation on again cannot give a user two workstations.
+    /// </summary>
+    /// <param name="userId">The user to be set; null (no user) is never assigned elsewhere.</param>
+    private bool IsAssignedElsewhere(Guid? userId, Guid? exceptWorkstationId, [NotNullWhen(true)] out WorkstationRecord? other)
+    {
+        other = null;
+        if (userId is not Guid user || !Index.TryGetOtherAssignedTo(user, exceptWorkstationId, out other))
+        {
+            return false;
+        }
+
+        Logging.Log(LogLevel.Info, $"{LOG_PREFIX}[{nameof(IsAssignedElsewhere)}] User {user} is not assigned: already the current user of workstation {other.Code}");
+        return true;
     }
 
     // ---- history ----

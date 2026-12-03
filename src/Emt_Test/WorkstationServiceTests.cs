@@ -295,6 +295,18 @@ public class WorkstationServiceTests
     }
 
     [TestMethod]
+    public void UT_WS_07b_Summary_json_lists_the_error_code_ids()
+    {
+        var id = Guid.NewGuid();
+        var record = new WorkstationRecord { Id = Guid.NewGuid(), Code = "WS-1", ErrorCodeIds = [id] };
+        var env = new WorkstationTestEnvironment();
+
+        var json = record.ToSummaryJson(env.Config);
+
+        CollectionAssert.AreEqual(new[] { id.ToString() }, json["ErrorCodeIds"]!.Values<string>().ToArray());
+    }
+
+    [TestMethod]
     public void UT_WS_07_Removing_the_position_empties_the_labels_and_setting_it_again_shows_the_new_ones()
     {
         var env = new WorkstationTestEnvironment();

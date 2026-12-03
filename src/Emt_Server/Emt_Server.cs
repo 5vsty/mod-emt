@@ -275,7 +275,18 @@ public class EmtServer
         }
 
         // the codes of new workstations come from a series of their own in the IdManager (WS…)
-        _ = Workstations.WorkstationModule.TryStart(ilp, FsClient, permissions, Config, translations, clock, catalog, new IdManagerErrorCodeGenerator(StoppingToken, Emt.Workstations.WorkstationConstants.CODE_PREFIX));
+        var workstationModule = Workstations.WorkstationModule.TryStart(ilp, FsClient, permissions, Config, translations, clock, catalog, new IdManagerErrorCodeGenerator(StoppingToken, Emt.Workstations.WorkstationConstants.CODE_PREFIX));
+
+        // FEATURE-2026-003: a user at a workstation reports from the codes of the workstation; set before FES passes on any message
+        var reportScope = Workstations.WorkstationReportScope.Choose(Emt.Workstations.WorkstationConfig.TryParse(Config.JsonRepresentation).Enabled, workstationModule);
+        if (reportScope is not null)
+        {
+            errors.UseReportCodeScope(reportScope);
+            if (reportScope is Workstations.UnavailableReportScope)
+            {
+                Logging.Log(LogLevel.Warning, $"{LOG_PREFIX} Workstation.Enabled is true but the workstations are not usable: the report form answers Unavailable until EMT is restarted with working workstations");
+            }
+        }
 
         return true;
     }

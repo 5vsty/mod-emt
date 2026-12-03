@@ -23,6 +23,7 @@ internal partial class MessageHandler
         reply["Locations"] = new JArray(result.Value.Locations.Select(location => location.ToJson()));
         reply["NoActiveCodes"] = result.Value.NoActiveCodes;
         reply["LocationEnabled"] = result.Value.LocationEnabled;
+        reply["WorkstationScoped"] = result.Value.WorkstationScoped;
         Send(ctx, reply);
     }
 

@@ -21,6 +21,9 @@ public static class Reasons
     public const string OTHER_CODE_PROTECTED = "OtherCodeProtected";
     public const string UNAVAILABLE = "Unavailable";
     public const string INTERNAL = "Internal";
+
+    /// <summary>The user is at a workstation and the code is not one of its codes (FEATURE-2026-003, FR-09).</summary>
+    public const string ERROR_CODE_NOT_ASSIGNED = "ErrorCodeNotAssigned";
 }
 
 /// <summary>
