@@ -18,7 +18,8 @@ public record SubmitResult(ErrorRecord Error, bool Duplicate, bool NoManagersCon
 public record ErrorDetailResult(ErrorRecord Error, List<ErrorAction> AllowedActions, string CodeDescription = "");
 
 /// <param name="WorkstationScoped">true = the codes are the codes of the user's workstation (FEATURE-2026-003, FR-08).</param>
-public record ReportFormData(List<ErrorCode> Codes, IReadOnlyList<LocationOption> Locations, bool NoActiveCodes, bool LocationEnabled = true, bool WorkstationScoped = false);
+/// <param name="Workstation">The user's workstation (FEATURE-2026-006, FR-01); when set the form asks no location: LocationEnabled is false and Locations is empty.</param>
+public record ReportFormData(List<ErrorCode> Codes, IReadOnlyList<LocationOption> Locations, bool NoActiveCodes, bool LocationEnabled = true, bool WorkstationScoped = false, ReportWorkstation? Workstation = null);
 
 /// <summary>
 /// The business logic of the errors. Every operation checks the permission of the calling user itself, the user always comes from
@@ -125,8 +126,10 @@ public class ErrorService : INotificationStateStore
             return OperationResult<ReportFormData>.Fail(Reasons.UNAVAILABLE);
         }
 
+        // the workstation of the user replaces the location, so the structure is not read (FEATURE-2026-006, FR-02, OQ-01)
+        var workstation = scope.Kind == ReportScopeKind.Assigned ? scope.Workstation : null;
         IReadOnlyList<LocationOption> locations = [];
-        if (LocationEnabled && !Locations.TryGetAll(out locations!))
+        if (LocationEnabled && workstation is null && !Locations.TryGetAll(out locations!))
         {
             return OperationResult<ReportFormData>.Fail(Reasons.UNAVAILABLE);
         }
@@ -139,7 +142,7 @@ public class ErrorService : INotificationStateStore
             codes = codes.Where(code => !code.IsOther && scope.CodeIds.Contains(code.Id)).ToList();
         }
 
-        return OperationResult<ReportFormData>.Ok(new ReportFormData(codes, locations, codes.Count == 0, LocationEnabled, workstationScoped));
+        return OperationResult<ReportFormData>.Ok(new ReportFormData(codes, locations, codes.Count == 0, LocationEnabled && workstation is null, workstationScoped, workstation));
     }
 
     public OperationResult<SubmitResult> Submit(Guid userId, Guid clientRequestId, string? locationId, Guid errorCodeId, string? description)
@@ -162,8 +165,12 @@ public class ErrorService : INotificationStateStore
                 : OperationResult<SubmitResult>.Fail(Reasons.FORBIDDEN);
         }
 
+        // the workstation is taken at the time of the report from the assignment of the user, never from the request (FEATURE-2026-006, FR-03, BR-05)
+        var scope = GetReportScope(userId);
+        var workstation = scope.Kind == ReportScopeKind.Assigned ? scope.Workstation : null;
+
         var codeFound = Catalog.TryGet(errorCodeId, out var code);
-        var errors = ErrorReportValidator.Validate(locationId, errorCodeId, codeFound && code.IsOther, description, LocationEnabled);
+        var errors = ErrorReportValidator.Validate(locationId, errorCodeId, codeFound && code.IsOther, description, LocationEnabled && workstation is null);
         if (errorCodeId != Guid.Empty && !codeFound)
         {
             errors.Add(new ValidationError("ErrorCodeId", ValidationKeys.INVALID));
@@ -180,7 +187,6 @@ public class ErrorService : INotificationStateStore
         }
 
         // checked again here, so a code that is not offered cannot be reported directly either (FR-09, NFR-01); the same codes as the form
-        var scope = GetReportScope(userId);
         if (scope.Kind == ReportScopeKind.Unavailable)
         {
             return OperationResult<SubmitResult>.Fail(Reasons.UNAVAILABLE);
@@ -194,7 +200,12 @@ public class ErrorService : INotificationStateStore
 
         // without the location switch no structure is read, the error just has no location
         var location = new LocationOption(string.Empty, string.Empty, string.Empty);
-        if (LocationEnabled)
+        if (workstation is not null)
+        {
+            // the workstation replaces the location: no LocationId, the path is the place text of the workstation (BR-04); a LocationId of the request is ignored
+            location = new LocationOption(string.Empty, workstation.PlaceText, string.Empty);
+        }
+        else if (LocationEnabled)
         {
             if (!Locations.TryGetAll(out _))
             {
@@ -238,6 +249,9 @@ public class ErrorService : INotificationStateStore
                 CodeTitle = code.Title,
                 LocationId = location.LocationId,
                 LocationPath = location.Path,
+                WorkstationId = workstation?.Id,
+                WorkstationCode = workstation?.Code ?? string.Empty,
+                WorkstationName = workstation?.Name ?? string.Empty,
                 Description = description?.Trim() ?? string.Empty,
                 ReporterUserId = userId,
                 ReporterName = reporterName,

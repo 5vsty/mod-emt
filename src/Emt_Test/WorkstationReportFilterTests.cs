@@ -71,7 +71,7 @@ internal sealed class ReportFilterEnvironment
         Assert.IsTrue(Store.TryLoadAll(out var records));
         Index.Load(records);
         Workstations = new WorkstationService(Store, Index, Emt.Permissions, WorkstationConfig.TryParse(WorkstationTestEnvironment.ConfigJson()), Emt.Clock, Emt.Catalog);
-        Emt.Errors.UseReportCodeScope(new WorkstationReportScope(Index));
+        Emt.Errors.UseReportCodeScope(new WorkstationReportScope(Index, WorkstationConfig.TryParse(WorkstationTestEnvironment.ConfigJson())));
         Handler = new Emt_Server.MessageHandler.MessageHandler(Emt.Errors, Emt.Admin, Emt.MyErrors);
         Handler.RegisterHandlers();
     }
@@ -191,7 +191,10 @@ public class WorkstationReportFilterTests
         CollectionAssert.AreEqual(new[] { "PRN-02", "SCAN-01" }, ReportFilterEnvironment.CodesOf(form), "sorted by code");
         Assert.IsTrue(form.WorkstationScoped);
         Assert.IsFalse(form.NoActiveCodes);
-        Assert.AreEqual(2, form.Locations.Count, "the locations are as before");
+        // FEATURE-2026-006 (FR-02): the workstation of the user replaces the location
+        Assert.IsNotNull(form.Workstation);
+        Assert.IsFalse(form.LocationEnabled);
+        Assert.AreEqual(0, form.Locations.Count);
         Assert.IsFalse(P.ALL.Any(permission => env.Emt.Permissions.HasPermission(ReportFilterEnvironment.Anna, permission)), "anna has no workstation permission (BR-11)");
     }
 
@@ -354,7 +357,7 @@ public class WorkstationReportFilterTests
     }
 
     [TestMethod]
-    public void UT_WRF_12_A_report_at_a_workstation_creates_the_same_error_as_before_and_a_resend_stays_idempotent()
+    public void UT_WRF_12_A_report_at_a_workstation_creates_the_same_error_as_before_but_with_the_workstation_as_place_and_a_resend_stays_idempotent()
     {
         var env = CreateEnv(out var wsA, out _);
         var plain = new TestEnvironment();
@@ -372,8 +375,10 @@ public class WorkstationReportFilterTests
         Assert.AreEqual(expected.Severity, error.Severity, "severity of the code");
         Assert.AreEqual(expected.ErrorCode, error.ErrorCode);
         Assert.AreEqual(expected.CodeTitle, error.CodeTitle);
-        Assert.AreEqual(expected.LocationId, error.LocationId);
-        Assert.AreEqual(expected.LocationPath, error.LocationPath);
+        // FEATURE-2026-006 (BR-04): the workstation replaces the location, so these two differ from the error without workstation
+        Assert.AreEqual(string.Empty, error.LocationId);
+        Assert.AreEqual(wsA.Id, error.WorkstationId);
+        Assert.AreEqual("WS-A", error.WorkstationCode);
         Assert.AreEqual(expected.Description, error.Description);
         Assert.AreEqual(expected.ReporterName, error.ReporterName);
         Assert.AreEqual(expected.Version, error.Version);
@@ -381,7 +386,6 @@ public class WorkstationReportFilterTests
 
         var json = error.ToSummaryJson(true);
         CollectionAssert.AreEquivalent(expected.ToSummaryJson(true).Properties().Select(property => property.Name).ToList(), json.Properties().Select(property => property.Name).ToList(), "the same fields");
-        Assert.IsFalse(json.Properties().Any(property => property.Name.Contains("Workstation", StringComparison.OrdinalIgnoreCase)), "an error stores no workstation (BR-10)");
         Assert.AreEqual(1, env.Emt.Observer.Changes.Count(change => change.Error.Id == error.Id && change.Type == ErrorChangeType.Created), "the observers (notifications) are told as before");
         Assert.IsTrue(env.ErrorList.ContainsRow(error.Id));
 

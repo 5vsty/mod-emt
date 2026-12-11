@@ -1,3 +1,4 @@
+using FSDEV.MOD.Emt.Emt.Workstations;
 using FSDEV.MOD.Emt.Emt_Server.Errors;
 
 namespace FSDEV.MOD.Emt.Emt_Server.Workstations;
@@ -9,14 +10,30 @@ namespace FSDEV.MOD.Emt.Emt_Server.Workstations;
 public sealed class WorkstationReportScope : IReportCodeScope
 {
     private readonly WorkstationIndex Index;
+    private readonly WorkstationConfig Config;
 
-    public WorkstationReportScope(WorkstationIndex index)
+    /// <param name="config">The labels of the halls and floors for the place text of the workstation (FEATURE-2026-006); without it the names of the drawing are used.</param>
+    public WorkstationReportScope(WorkstationIndex index, WorkstationConfig? config = null)
     {
         Index = index;
+        Config = config ?? WorkstationConfig.Disabled;
     }
 
-    public ReportCodeScope GetFor(Guid userId) =>
-        Index.GetAssignedErrorCodeIds(userId) is { } codeIds ? ReportCodeScope.Assigned(codeIds) : ReportCodeScope.All;
+    /// <summary>
+    /// The codes of the user's workstations and, since FEATURE-2026-006, the workstation itself (FR-01, BR-01, BR-02); the place text has the same
+    /// labels as the Hall/Floor column of the workstation table.
+    /// </summary>
+    public ReportCodeScope GetFor(Guid userId)
+    {
+        // one read: the codes and the workstation belong together (critic m1)
+        if (Index.GetAssignment(userId, out var record) is not { } codeIds || record is null)
+        {
+            return ReportCodeScope.All;
+        }
+
+        var workstation = new ReportWorkstation(record.Id, record.Code, record.Name, Config.GetHallFloorLabel(record.Position));
+        return ReportCodeScope.Assigned(codeIds, workstation);
+    }
 
     /// <summary>
     /// The scope the error part of EMT uses (ADR-03): null when the workstations are disabled (nothing is filtered), the scope of the module

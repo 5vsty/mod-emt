@@ -21,6 +21,9 @@ public class ErrorListTable : IErrorObserver
     public const string NUMBER = "Number";
     public const string REPORTED_AT = "ReportedAt";
     public const string LOCATION_PATH = "LocationPath";
+
+    /// <summary>FEATURE-2026-006: the name of the workstation the reporter was at (its code without a name); the place for an error without one, so the list page shows this one column instead of the place column.</summary>
+    public const string WORKSTATION = "Workstation";
     public const string ERROR_CODE = "ErrorCode";
     public const string CODE_TITLE = "CodeTitle";
     public const string SEVERITY = "Severity";
@@ -46,6 +49,7 @@ public class ErrorListTable : IErrorObserver
         new(false, NUMBER, true),
         new(true, REPORTED_AT, true, false, CsvExportFormat.DateTime),
         new(true, LOCATION_PATH),
+        new(true, WORKSTATION),
         new(true, ERROR_CODE),
         new(true, CODE_TITLE),
         new(true, SEVERITY),
@@ -63,6 +67,7 @@ public class ErrorListTable : IErrorObserver
         [NUMBER] = error.Number,
         [REPORTED_AT] = error.ReportedAt,
         [LOCATION_PATH] = Text(error.LocationPath),
+        [WORKSTATION] = Text(GetWorkstationOrPlace(error)),
         [ERROR_CODE] = error.ErrorCode,
         [CODE_TITLE] = error.CodeTitle,
         [SEVERITY] = error.Severity.ToWire(),
@@ -76,6 +81,9 @@ public class ErrorListTable : IErrorObserver
 
     /// <summary>Every column has a filter that offers the values of the rows: a value that is not set is a dash, so the filter does not offer an empty entry.</summary>
     private static string Text(string value) => value.Length == 0 ? NO_VALUE : value;
+
+    private static string GetWorkstationOrPlace(ErrorRecord error) =>
+        error.WorkstationName.Length > 0 ? error.WorkstationName : error.WorkstationCode.Length > 0 ? error.WorkstationCode : error.LocationPath;
 
     /// <param name="fesClient">The client of the table; it has to be the authorizing client, the table checks no permissions itself.</param>
     public bool Initialize(IClient fesClient, ITranslations translations, int debounceMs)

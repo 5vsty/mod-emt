@@ -24,6 +24,8 @@ internal partial class MessageHandler
         reply["NoActiveCodes"] = result.Value.NoActiveCodes;
         reply["LocationEnabled"] = result.Value.LocationEnabled;
         reply["WorkstationScoped"] = result.Value.WorkstationScoped;
+        // FEATURE-2026-006: the reporter's workstation replaces the location (null = none, the form asks for the location as before)
+        reply["Workstation"] = result.Value.Workstation is { } workstation ? workstation.ToJson() : JValue.CreateNull();
         Send(ctx, reply);
     }
 

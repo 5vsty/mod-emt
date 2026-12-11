@@ -54,6 +54,17 @@ public class ErrorRecord
     public string CodeTitle { get; set; } = string.Empty;
     public string LocationId { get; set; } = string.Empty;
     public string LocationPath { get; set; } = string.Empty;
+
+    /// <summary>
+    /// FEATURE-2026-006: the workstation of the reporter at the time of the report, a snapshot like <see cref="CodeTitle"/> (BR-03). Null and empty
+    /// when the reporter had none and for errors saved before the field existed.
+    /// </summary>
+    public Guid? WorkstationId { get; set; }
+    public string WorkstationCode { get; set; } = string.Empty;
+    public string WorkstationName { get; set; } = string.Empty;
+
+    /// <summary>"Code \u00b7 Name" (just the code when the name is empty), empty without workstation.</summary>
+    public string GetWorkstationText() => WorkstationCode.Length == 0 ? string.Empty : WorkstationName.Length == 0 ? WorkstationCode : $"{WorkstationCode} \u00b7 {WorkstationName}";
     public string Description { get; set; } = string.Empty;
     public Guid ReporterUserId { get; set; }
     public string ReporterName { get; set; } = string.Empty;
@@ -164,6 +175,9 @@ public class ErrorRecord
             ["CodeTitle"] = CodeTitle,
             ["LocationId"] = LocationId,
             ["LocationPath"] = LocationPath,
+            ["WorkstationId"] = WorkstationId is null ? string.Empty : WorkstationId.ToString(),
+            ["WorkstationCode"] = WorkstationCode,
+            ["WorkstationName"] = WorkstationName,
             ["ReporterUserId"] = ReporterUserId.ToString(),
             ["ReporterName"] = ReporterName,
             ["AssigneeUserId"] = AssigneeUserId is null ? JValue.CreateNull() : AssigneeUserId.ToString(),

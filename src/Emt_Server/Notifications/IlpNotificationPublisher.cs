@@ -84,7 +84,7 @@ public class IlpNotificationPublisher : INotificationPublisher
             ["CodeTitle"] = error.CodeTitle,
             ["CodeTitle_de"] = error.CodeTitle,
             ["CodeTitle_en"] = error.CodeTitle,
-            ["LocationPath"] = error.LocationPath.Length == 0 ? "-" : error.LocationPath,
+            ["LocationPath"] = GetLocationText(error),
             ["ActorName"] = actorName,
             ["Detail"] = message.Detail,
             ["Detail_de"] = NotificationTexts.Detail(message.Kind, message.Detail, true),
@@ -100,6 +100,21 @@ public class IlpNotificationPublisher : INotificationPublisher
 
         notificationId = id.ToString();
         return true;
+    }
+
+    /// <summary>
+    /// The text of the custom field "LocationPath": for an error with a workstation "Code \u00b7 Name" and, when the workstation is placed on the drawing,
+    /// " \u00b7 Hall / Floor" (FEATURE-2026-006, FR-06); otherwise the location path as before. The translation templates stay as they are.
+    /// </summary>
+    internal static string GetLocationText(ErrorRecord error)
+    {
+        var workstation = error.GetWorkstationText();
+        if (workstation.Length > 0)
+        {
+            return error.LocationPath.Length == 0 ? workstation : $"{workstation} \u00b7 {error.LocationPath}";
+        }
+
+        return error.LocationPath.Length == 0 ? "-" : error.LocationPath;
     }
 
     /// <summary>

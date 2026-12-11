@@ -149,7 +149,7 @@ public sealed class WorkstationModule
         Logging.Log(LogLevel.Info, $"{LOG_PREFIX} {index.Count} workstations loaded");
         service = workstations;
         table = listTable;
-        reportScope = new WorkstationReportScope(index);
+        reportScope = new WorkstationReportScope(index, config);
         return true;
     }
 }

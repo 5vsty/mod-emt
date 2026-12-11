@@ -30,6 +30,9 @@ internal static class ErrorRecordIlpMapper
         public const string CODE_TITLE = "CodeTitle";
         public const string LOCATION_ID = "LocationId";
         public const string LOCATION_PATH = "LocationPath";
+        public const string WORKSTATION_ID = "WorkstationId";
+        public const string WORKSTATION_CODE = "WorkstationCode";
+        public const string WORKSTATION_NAME = "WorkstationName";
         public const string DESCRIPTION = "Description";
         public const string REPORTER_USER_ID = "ReporterUserId";
         public const string REPORTER_NAME = "ReporterName";
@@ -70,6 +73,9 @@ internal static class ErrorRecordIlpMapper
             [new StringState(Keys.ERROR_CODE)] = new StringState(record.ErrorCode),
             [new StringState(Keys.LOCATION_ID)] = new StringState(record.LocationId),
             [new StringState(Keys.LOCATION_PATH)] = new StringState(record.LocationPath),
+            [new StringState(Keys.WORKSTATION_ID)] = new StringState(record.WorkstationId?.ToString() ?? string.Empty),
+            [new StringState(Keys.WORKSTATION_CODE)] = new StringState(record.WorkstationCode),
+            [new StringState(Keys.WORKSTATION_NAME)] = new StringState(record.WorkstationName),
             [new StringState(Keys.DESCRIPTION)] = new StringState(record.Description),
             [new StringState(Keys.REPORTER_USER_ID)] = new StringState(record.ReporterUserId.ToString()),
             [new StringState(Keys.REPORTER_NAME)] = new StringState(record.ReporterName),
@@ -157,6 +163,12 @@ internal static class ErrorRecordIlpMapper
             reporterDismissedAt = 0;
         }
 
+        // errors saved before FEATURE-2026-006 have no workstation (AC-12)
+        _ = dict.TryGetString(Keys.WORKSTATION_ID, out var workstationIdText, logErrors: false);
+        _ = dict.TryGetString(Keys.WORKSTATION_CODE, out var workstationCode, logErrors: false);
+        _ = dict.TryGetString(Keys.WORKSTATION_NAME, out var workstationName, logErrors: false);
+        Guid? workstationId = Guid.TryParse(workstationIdText, out var parsedWorkstationId) && parsedWorkstationId != Guid.Empty ? parsedWorkstationId : null;
+
         // errors saved before the ticketing link existed have no ticket
         _ = dict.TryGetString(Keys.TICKET_GUID, out var ticketGuidText, logErrors: false);
         _ = dict.TryGetString(Keys.TICKET_NUMBER, out var ticketNumber, logErrors: false);
@@ -219,6 +231,9 @@ internal static class ErrorRecordIlpMapper
             CodeTitle = codeTitle,
             LocationId = locationId,
             LocationPath = locationPath,
+            WorkstationId = workstationId,
+            WorkstationCode = workstationCode ?? string.Empty,
+            WorkstationName = workstationName ?? string.Empty,
             Description = description,
             ReporterUserId = reporterId,
             ReporterName = reporterName,

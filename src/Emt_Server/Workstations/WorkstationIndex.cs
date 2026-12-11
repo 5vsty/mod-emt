@@ -110,6 +110,30 @@ public class WorkstationIndex
     }
 
     /// <summary>
+    /// FEATURE-2026-006 (BR-01, BR-02): the active workstation the user is the current user of; the first by code when data written before
+    /// BR-02 of FEATURE-2026-003 has several. Only reads, the same order as <see cref="TryGetOtherAssignedTo"/>.
+    /// </summary>
+    public bool TryGetAssignedTo(Guid userId, [NotNullWhen(true)] out WorkstationRecord? workstation) => GetAssignment(userId, out workstation) is not null;
+
+    /// <summary>
+    /// FEATURE-2026-006: <see cref="GetAssignedErrorCodeIds"/> and <see cref="TryGetAssignedTo"/> in one read under the lock, so a change of an
+    /// admin between two reads cannot give the codes of one workstation and another workstation (the error would be stamped with the wrong one).
+    /// </summary>
+    /// <returns>The union of the codes as <see cref="GetAssignedErrorCodeIds"/>; null = the user is at no active workstation (then workstation is null).</returns>
+    public HashSet<Guid>? GetAssignment(Guid userId, out WorkstationRecord? workstation)
+    {
+        lock (Lock)
+        {
+            var assigned = ById.Values
+                .Where(candidate => candidate.Active && candidate.CurrentUserId == userId)
+                .OrderBy(candidate => candidate.CodeKey, StringComparer.Ordinal)
+                .ToList();
+            workstation = assigned.FirstOrDefault()?.Clone();
+            return assigned.Count == 0 ? null : assigned.SelectMany(record => record.ErrorCodeIds).ToHashSet();
+        }
+    }
+
+    /// <summary>
     /// BR-02 (FEATURE-2026-003): another workstation — active or not (OQ-01) — the user is the current user of; the first by code.
     /// </summary>
     /// <param name="exceptWorkstationId">The workstation being saved, it does not count.</param>
