@@ -48,6 +48,8 @@ public class WorkstationMessageHandler
             [Requests.UPDATE] = (Responses.UPDATE, [WorkstationPermissions.READ, WorkstationPermissions.EDIT], HandleUpdate),
             [Requests.DELETE] = (Responses.DELETE, [WorkstationPermissions.READ, WorkstationPermissions.DELETE], HandleDelete),
             [Requests.GET_OPTIONS] = (Responses.GET_OPTIONS, [WorkstationPermissions.READ], HandleGetOptions),
+            // Create or Edit is checked by the service (either one is enough)
+            [Requests.ASSIGN_ACCOUNT] = (Responses.ASSIGN_ACCOUNT, [WorkstationPermissions.READ], HandleAssignAccount),
         };
     }
 
@@ -114,8 +116,11 @@ public class WorkstationMessageHandler
         // the websocket gets the pushes from now on (05 ADR-005)
         Subscribers.Add(context.websocket.WebsocketId, context.session.UserGuid);
 
+        // the locations of GroupManager are read once for the whole snapshot, and only when a workstation has one
+        var workstations = result.Value!.Workstations;
+        var locationName = workstations.Any(workstation => workstation.LocationId is not null) ? Service.GetLocationNameResolver() : null;
         var response = CreateResponse(Responses.GET_SNAPSHOT, token, true);
-        response["Workstations"] = new JArray(result.Value!.Workstations.Select(workstation => workstation.ToSummaryJson(Config)));
+        response["Workstations"] = new JArray(workstations.Select(workstation => workstation.ToSummaryJson(Config, locationName)));
         return response;
     }
 
@@ -139,7 +144,8 @@ public class WorkstationMessageHandler
 
     /// <summary>
     /// Every error code of the catalog with its Active flag (the window offers the active ones and keeps showing a deactivated one the
-    /// workstation still has) and every user of UserManager.
+    /// workstation still has), every user of UserManager and the Locations of GroupManager sorted by name (FEATURE-2026-005). When
+    /// GroupManager cannot be read Locations is [] and LocationsAvailable false; the rest of the response is unchanged.
     /// </summary>
     private JObject HandleGetOptions(WsMessageContext<EmtSession, EmtWebsocket> context, JObject message, JToken token)
     {
@@ -162,10 +168,23 @@ public class WorkstationMessageHandler
             ["UserId"] = user.UserId.ToString(),
             ["DisplayName"] = user.DisplayName,
         }));
+        response["Locations"] = new JArray(result.Value.Locations.Select(location => new JObject
+        {
+            [Fields.LOCATION_ID] = location.Id.ToString(),
+            ["Name"] = location.Name,
+        }));
+        response["LocationsAvailable"] = result.Value.LocationsAvailable;
+        // FEATURE-2026-006: logins already taken in UserManager ([] without Create/Edit-Workstations)
+        response["Logins"] = new JArray(result.Value.Logins ?? []);
         return response;
     }
 
-    private JObject ToDetailJson(WorkstationRecord workstation) => workstation.ToDetailJson(Config, Service!.ResolveUserName);
+    /// <summary>GroupManager is only asked when the workstation has a location.</summary>
+    private JObject ToDetailJson(WorkstationRecord workstation)
+    {
+        var service = Service!;
+        return workstation.ToDetailJson(Config, service.ResolveUserName, workstation.LocationId is null ? null : service.GetLocationNameResolver());
+    }
 
     private JObject HandleCreate(WsMessageContext<EmtSession, EmtWebsocket> context, JObject message, JToken token)
     {
@@ -220,6 +239,35 @@ public class WorkstationMessageHandler
         }
 
         var response = CreateResponse(Responses.UPDATE, token, true);
+        response["Workstation"] = ToDetailJson(result.Value!);
+        return response;
+    }
+
+    /// <summary>FEATURE-2026-006: { WorkstationId, CurrentUserId: &lt;id of the new account&gt; }, token = ClientRequestId.</summary>
+    private JObject HandleAssignAccount(WsMessageContext<EmtSession, EmtWebsocket> context, JObject message, JToken token)
+    {
+        if (!TryGetRequestId(token, out var clientRequestId))
+        {
+            return CreateInvalidPayload(Responses.ASSIGN_ACCOUNT, token, Requests.ASSIGN_ACCOUNT);
+        }
+
+        if (!TryGetWorkstationId(message, token, false, out var workstationId))
+        {
+            return CreateInvalidPayload(Responses.ASSIGN_ACCOUNT, token, Fields.WORKSTATION_ID);
+        }
+
+        if (!message.TryGetValue(Fields.CURRENT_USER_ID, out var accountToken) || !TryReadOptionalUserId(accountToken, out var accountUserId) || accountUserId is not Guid account)
+        {
+            return CreateInvalidPayload(Responses.ASSIGN_ACCOUNT, token, Fields.CURRENT_USER_ID);
+        }
+
+        var result = Service!.AssignAccount(context.session.UserGuid, clientRequestId, workstationId, account);
+        if (!result.Successful)
+        {
+            return CreateFailure(Responses.ASSIGN_ACCOUNT, token, result);
+        }
+
+        var response = CreateResponse(Responses.ASSIGN_ACCOUNT, token, true);
         response["Workstation"] = ToDetailJson(result.Value!);
         return response;
     }
@@ -290,6 +338,14 @@ public class WorkstationMessageHandler
             return false;
         }
 
+        // FEATURE-2026-005: absent = not sent (an update keeps the stored location)
+        var locationSent = message.TryGetValue(Fields.LOCATION_ID, out var locationToken);
+        if (!TryReadOptionalLocationId(locationToken, out var locationId))
+        {
+            invalidField = Fields.LOCATION_ID;
+            return false;
+        }
+
         input = new WorkstationInput
         {
             Code = GetString(message, Fields.CODE),
@@ -302,7 +358,38 @@ public class WorkstationMessageHandler
             ErrorCodeIds = errorCodeIds,
             CurrentUserSent = currentUserSent,
             CurrentUserId = currentUserId,
+            LocationSent = locationSent,
+            LocationId = locationId,
         };
+        return true;
+    }
+
+    /// <summary>LocationId: null, "" or the empty guid = no location; otherwise an id string. Anything else is not a valid payload.</summary>
+    private static bool TryReadOptionalLocationId(JToken? token, out Guid? locationId)
+    {
+        locationId = null;
+        if (token is null || token.Type == JTokenType.Null)
+        {
+            return true;
+        }
+
+        if (token.Type != JTokenType.String)
+        {
+            return false;
+        }
+
+        var text = token.Value<string>();
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return true;
+        }
+
+        if (!Guid.TryParse(text, out var parsed))
+        {
+            return false;
+        }
+
+        locationId = parsed == Guid.Empty ? null : parsed;
         return true;
     }
 

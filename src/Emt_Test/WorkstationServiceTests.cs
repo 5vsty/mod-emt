@@ -108,6 +108,9 @@ internal class WorkstationTestEnvironment
 
     /// <summary>The IdManager series of new workstation codes; null = the code of the request is used (most tests).</summary>
     public IErrorCodeGenerator? CodeGenerator { get; set; }
+
+    /// <summary>The Locations of GroupManager (FEATURE-2026-005); null = none known (most tests). Call <see cref="Build"/> after setting it.</summary>
+    public IWorkstationLocationDirectory? Locations { get; set; }
     public WorkstationIndex Index { get; private set; } = null!;
     public WorkstationService Service { get; private set; } = null!;
     public WorkstationPushService Push { get; private set; } = null!;
@@ -154,8 +157,8 @@ internal class WorkstationTestEnvironment
         Index.Load(records);
         Catalog = new CatalogStore(CatalogStorage, () => true, _ => false);
         Assert.IsTrue(Catalog.Initialize(Clock.UtcNowMs));
-        Service = new WorkstationService(Store, Index, Permissions, Config, Clock, Catalog, CodeGenerator);
-        Push = new WorkstationPushService(Sender, Subscribers, Service.CanRead, Config);
+        Service = new WorkstationService(Store, Index, Permissions, Config, Clock, Catalog, CodeGenerator, Locations);
+        Push = new WorkstationPushService(Sender, Subscribers, Service.CanRead, Config, Locations);
         Service.AddObserver(Push);
         Service.AddObserver(new DelegateObserver((id, workstation, type) => Changes.Add((id, workstation, type))));
         Handler = new WorkstationMessageHandler(Service, Permissions, Subscribers, Config);

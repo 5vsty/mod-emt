@@ -25,11 +25,19 @@ public sealed record WorkstationInput
     /// <summary>CurrentUserId was sent; then <see cref="CurrentUserId"/> null (or "") removes the user.</summary>
     public bool CurrentUserSent { get; init; }
     public Guid? CurrentUserId { get; init; }
+
+    /// <summary>
+    /// LocationId was sent (FEATURE-2026-005); then <see cref="LocationId"/> null (or "") removes the location. Not sent on an update =
+    /// the stored location is kept. The id is checked against GroupManager by the service, not here.
+    /// </summary>
+    public bool LocationSent { get; init; }
+    public Guid? LocationId { get; init; }
 }
 
 /// <summary>
-/// Server side validation of a workstation (03 § Data constraints v0.4, 07 §3.3). Only the code is mandatory, there is no
-/// location field (AC-07, AC-64), the position is checked for types and ranges only, never against the drawing or the structure.
+/// Server side validation of a workstation (03 § Data constraints v0.4, 07 §3.3). Only the code is mandatory; the optional location of
+/// GroupManager (FEATURE-2026-005) is checked by the service against GroupManager. The position is checked for types and ranges only,
+/// never against the drawing or the structure.
 /// </summary>
 public static class WorkstationValidator
 {

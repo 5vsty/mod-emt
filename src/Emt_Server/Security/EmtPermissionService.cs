@@ -39,6 +39,16 @@ public interface IPermissionSource
 
         return false;
     }
+
+    /// <summary>
+    /// FEATURE-2026-006: every login (alias) of every user, so the workstation window can tell a login that is already taken before it asks
+    /// UserManager for a new account (UserManager refuses such an account without an answer). The default knows no logins.
+    /// </summary>
+    bool TryGetLogins(out IReadOnlyCollection<string> logins)
+    {
+        logins = [];
+        return false;
+    }
 }
 
 /// <summary>
@@ -126,6 +136,17 @@ public class EmtPermissionService
         }
 
         return users.OrderBy(user => user.DisplayName, StringComparer.CurrentCultureIgnoreCase).ToList();
+    }
+
+    /// <summary>Every login of UserManager (case-insensitive, sorted); empty when UserManager is not available (FEATURE-2026-006).</summary>
+    public List<string> GetAllLogins()
+    {
+        if (!Source.TryGetLogins(out var logins))
+        {
+            return [];
+        }
+
+        return logins.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(login => login, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     public List<EmtUser> GetUsersWithPermissionDetails(string permission)

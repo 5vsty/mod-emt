@@ -30,8 +30,14 @@ public sealed record WorkstationSnapshot(List<WorkstationRecord> Workstations);
 
 public sealed record WorkstationCreateResult(WorkstationRecord Workstation, bool Duplicate);
 
-/// <summary>The choices of the window: every error code of the catalog (with its Active flag) and every user of UserManager.</summary>
-public sealed record WorkstationOptions(List<ErrorCode> ErrorCodes, List<EmtUser> Users);
+/// <summary>
+/// The choices of the window: every error code of the catalog (with its Active flag), every user of UserManager and the Locations of
+/// GroupManager sorted by name (FEATURE-2026-005). <see cref="LocationsAvailable"/> false = GroupManager could not be read, then
+/// <see cref="Locations"/> is empty and the rest of the options is still valid.
+/// <see cref="Logins"/> (FEATURE-2026-006): every login of UserManager, so the window can refuse a login that is taken before it creates the
+/// account of a workstation; only filled for a user who may create or edit workstations, empty otherwise.
+/// </summary>
+public sealed record WorkstationOptions(List<ErrorCode> ErrorCodes, List<EmtUser> Users, IReadOnlyList<WorkstationLocation> Locations, bool LocationsAvailable, IReadOnlyList<string>? Logins = null);
 
 /// <summary>
 /// The business logic of the workstations. Every operation checks the permission of the calling user itself; the user always comes from
@@ -48,6 +54,7 @@ public class WorkstationService
     private readonly IClock Clock;
     private readonly CatalogStore? Catalog;
     private readonly IErrorCodeGenerator? CodeGenerator;
+    private readonly IWorkstationLocationDirectory? Locations;
     private readonly List<IWorkstationObserver> Observers = [];
 
     /// <summary>Own lock of the workstations, independent of the error part of EMT (05 § Performance & concurrency).</summary>
@@ -60,7 +67,12 @@ public class WorkstationService
     /// Where the code of a new workstation comes from (the IdManager series <see cref="WorkstationConstants.CODE_PREFIX"/>); a code in the
     /// request is then ignored. null = the code of the request is used and checked (the behaviour before the IdManager).
     /// </param>
-    public WorkstationService(IWorkstationStore store, WorkstationIndex index, EmtPermissionService permissions, WorkstationConfig config, IClock clock, CatalogStore? catalog = null, IErrorCodeGenerator? codeGenerator = null)
+    /// <param name="locations">
+    /// The Locations of GroupManager a workstation can refer to (FEATURE-2026-005). null = no locations are known: the options list none
+    /// (LocationsAvailable false) and a newly set LocationId is rejected with <see cref="WorkstationConstants.MessageKeys.LOCATION_UNAVAILABLE"/>.
+    /// </param>
+    public WorkstationService(IWorkstationStore store, WorkstationIndex index, EmtPermissionService permissions, WorkstationConfig config, IClock clock, CatalogStore? catalog = null, IErrorCodeGenerator? codeGenerator = null,
+        IWorkstationLocationDirectory? locations = null)
     {
         Store = store;
         Index = index;
@@ -69,10 +81,17 @@ public class WorkstationService
         Clock = clock;
         Catalog = catalog;
         CodeGenerator = codeGenerator;
+        Locations = locations;
     }
 
     /// <summary>The current display name of a user, null when unknown (the detail JSON then falls back to the stored name).</summary>
     public string? ResolveUserName(Guid userId) => Permissions.TryGetDisplayName(userId, out var name) ? name : null;
+
+    /// <summary>
+    /// The names of the locations as GroupManager tells them now (null = unknown id), read once for one response: the summary and the
+    /// detail show the current name, never a stored one (like DeviceManager's LocationName).
+    /// </summary>
+    public Func<Guid, string?> GetLocationNameResolver() => WorkstationLocationNames.CreateResolver(Locations);
 
     public WorkstationOperationResult<WorkstationOptions> GetOptions(Guid userId)
     {
@@ -81,7 +100,19 @@ public class WorkstationService
             return WorkstationOperationResult<WorkstationOptions>.Fail(Reasons.FORBIDDEN);
         }
 
-        return WorkstationOperationResult<WorkstationOptions>.Ok(new WorkstationOptions(Catalog?.GetAll() ?? [], Permissions.GetAllUsers()));
+        // GroupManager not readable: no locations, the error codes and users are still answered
+        IReadOnlyList<WorkstationLocation> locations = [];
+        var locationsAvailable = Locations is not null && Locations.TryGetLocations(out locations);
+        var sorted = locations
+            .OrderBy(location => location.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(location => location.Id)
+            .ToList();
+
+        // the logins are only needed (and only shown) to whoever can create the account of a workstation
+        var mayCreateAccount = Permissions.HasPermission(userId, WorkstationPermissions.CREATE) || Permissions.HasPermission(userId, WorkstationPermissions.EDIT);
+        var logins = mayCreateAccount ? Permissions.GetAllLogins() : [];
+
+        return WorkstationOperationResult<WorkstationOptions>.Ok(new WorkstationOptions(Catalog?.GetAll() ?? [], Permissions.GetAllUsers(), sorted, locationsAvailable, logins));
     }
 
     public void AddObserver(IWorkstationObserver observer) => Observers.Add(observer);
@@ -131,6 +162,7 @@ public class WorkstationService
 
         var errors = WorkstationValidator.Validate(values, CodeGenerator is null);
         AddReferenceErrors(errors, values.ErrorCodeIds ?? [], values.CurrentUserId, null);
+        AddLocationError(errors, values.LocationId, null);
         if (errors.Count > 0)
         {
             return WorkstationOperationResult<WorkstationCreateResult>.Invalid(errors);
@@ -190,6 +222,7 @@ public class WorkstationService
                 Description = Trim(values.Description),
                 ErrorCodeIds = [.. values.ErrorCodeIds ?? []],
                 CurrentUserId = values.CurrentUserId,
+                LocationId = values.LocationId,
                 CreatedBy = userId,
                 CreatedByName = userName,
                 CreatedAt = now,
@@ -267,10 +300,14 @@ public class WorkstationService
                 ErrorCodeIds = input.ErrorCodeIds ?? current.ErrorCodeIds,
                 CurrentUserSent = input.CurrentUserSent,
                 CurrentUserId = input.CurrentUserSent ? input.CurrentUserId : current.CurrentUserId,
+                // not sent = kept (frontends before FEATURE-2026-005 do not know the field); null removes the location
+                LocationSent = input.LocationSent,
+                LocationId = input.LocationSent ? input.LocationId : current.LocationId,
             };
 
             var errors = WorkstationValidator.Validate(values, false);
             AddReferenceErrors(errors, values.ErrorCodeIds, values.CurrentUserId, current);
+            AddLocationError(errors, values.LocationId, current);
             if (errors.Count > 0)
             {
                 return WorkstationOperationResult<WorkstationRecord>.Invalid(errors);
@@ -289,6 +326,7 @@ public class WorkstationService
             updated.Description = Trim(values.Description);
             updated.ErrorCodeIds = [.. values.ErrorCodeIds];
             updated.CurrentUserId = values.CurrentUserId;
+            updated.LocationId = values.LocationId;
             updated.ChangedBy = userId;
             updated.ChangedByName = GetUserName(userId);
             updated.ChangedAt = Clock.UtcNowMs;
@@ -317,6 +355,76 @@ public class WorkstationService
             _ = WriteLock.Release();
         }
 
+        return WorkstationOperationResult<WorkstationRecord>.Ok(updated.Clone());
+    }
+
+    /// <summary>
+    /// FEATURE-2026-006: gives a workstation its account. The window creates the workstation first, then the account in UserManager (login =
+    /// code), then sends its id here. Allowed with Read and Create or Edit, so that whoever may create a workstation can finish it; it only
+    /// ever sets a user on a workstation that has none (or sets the same one again), so it cannot be used to change the account.
+    /// No expected version: nothing but the user is touched.
+    /// </summary>
+    public WorkstationOperationResult<WorkstationRecord> AssignAccount(Guid userId, string clientRequestId, Guid workstationId, Guid accountUserId)
+    {
+        if (!CanRead(userId) || !(Permissions.HasPermission(userId, WorkstationPermissions.CREATE) || Permissions.HasPermission(userId, WorkstationPermissions.EDIT)))
+        {
+            return WorkstationOperationResult<WorkstationRecord>.Fail(Reasons.FORBIDDEN);
+        }
+
+        WorkstationRecord updated;
+        WriteLock.Wait();
+        try
+        {
+            if (!Index.TryGet(workstationId, out var current))
+            {
+                return WorkstationOperationResult<WorkstationRecord>.Fail(Reasons.NOT_FOUND);
+            }
+
+            if ((clientRequestId.Length > 0 && current.LastRequestId == clientRequestId) || current.CurrentUserId == accountUserId)
+            {
+                return WorkstationOperationResult<WorkstationRecord>.Ok(current);
+            }
+
+            if (current.CurrentUserId is not null)
+            {
+                return WorkstationOperationResult<WorkstationRecord>.Invalid([new ValidationError(WorkstationConstants.Fields.CURRENT_USER_ID, WorkstationConstants.MessageKeys.ACCOUNT_ALREADY_SET)]);
+            }
+
+            var errors = new List<ValidationError>();
+            AddReferenceErrors(errors, [], accountUserId, current);
+            if (errors.Count > 0)
+            {
+                return WorkstationOperationResult<WorkstationRecord>.Invalid(errors);
+            }
+
+            if (IsAssignedElsewhere(accountUserId, current.Id, out var assigned))
+            {
+                return WorkstationOperationResult<WorkstationRecord>.UserAlreadyAssigned(assigned.Code, assigned.Name);
+            }
+
+            updated = current.Clone();
+            updated.CurrentUserId = accountUserId;
+            updated.ChangedBy = userId;
+            updated.ChangedByName = GetUserName(userId);
+            updated.ChangedAt = Clock.UtcNowMs;
+            updated.Version = current.Version + 1;
+            updated.LastRequestId = clientRequestId;
+            updated.History = AppendHistory(current, WorkstationHistoryEntry.FieldChanges(updated.ChangedAt, userId, updated.ChangedByName, DescribeChanges(current, updated)));
+
+            if (!Store.TryUpdate(updated))
+            {
+                return WorkstationOperationResult<WorkstationRecord>.Fail(Reasons.UNAVAILABLE);
+            }
+
+            Index.Set(updated);
+            Notify(updated.Id, updated, WorkstationChangeType.Updated);
+        }
+        finally
+        {
+            _ = WriteLock.Release();
+        }
+
+        Logging.Log(LogLevel.Info, $"{LOG_PREFIX} Account {accountUserId} assigned to workstation {updated.Code} ({updated.Id})");
         return WorkstationOperationResult<WorkstationRecord>.Ok(updated.Clone());
     }
 
@@ -405,6 +513,30 @@ public class WorkstationService
     }
 
     /// <summary>
+    /// FEATURE-2026-005: a newly set or changed location has to be one of the Locations of GroupManager. Removing the location or keeping
+    /// the stored id is never checked, so a workstation whose location was deleted in GroupManager can still be saved (like DeviceManager).
+    /// </summary>
+    private void AddLocationError(List<ValidationError> errors, Guid? locationId, WorkstationRecord? current)
+    {
+        if (locationId is not Guid id || id == current?.LocationId)
+        {
+            return;
+        }
+
+        if (Locations is null || !Locations.TryGetLocations(out var locations))
+        {
+            Logging.Log(LogLevel.Warning, $"{LOG_PREFIX}[{nameof(AddLocationError)}] Location {id} cannot be checked, the locations of GroupManager are not available");
+            errors.Add(new ValidationError(WorkstationConstants.Fields.LOCATION_ID, WorkstationConstants.MessageKeys.LOCATION_UNAVAILABLE));
+            return;
+        }
+
+        if (!locations.Any(location => location.Id == id))
+        {
+            errors.Add(new ValidationError(WorkstationConstants.Fields.LOCATION_ID, WorkstationConstants.MessageKeys.LOCATION_NOT_FOUND));
+        }
+    }
+
+    /// <summary>
     /// BR-02 (FEATURE-2026-003): a user is the current user of one workstation at most. Every other workstation counts, an inactive one
     /// as well (OQ-01), so switching a workstation on again cannot give a user two workstations.
     /// </summary>
@@ -451,6 +583,13 @@ public class WorkstationService
             changes.Add(new WorkstationHistoryChange(H.CURRENT_USER, FormatUser(before.CurrentUserId), FormatUser(after.CurrentUserId)));
         }
 
+        // FEATURE-2026-005: compared by id, written with the names (DeviceManager's history of LocationId)
+        if (before.LocationId != after.LocationId)
+        {
+            var locationName = GetLocationNameResolver();
+            changes.Add(new WorkstationHistoryChange(H.LOCATION, FormatLocation(before.LocationId, locationName), FormatLocation(after.LocationId, locationName)));
+        }
+
         return changes;
     }
 
@@ -486,6 +625,10 @@ public class WorkstationService
 
     /// <summary>The name of the user at this moment; '' = nobody, the key of "unknown user" when UserManager does not know the user.</summary>
     private string FormatUser(Guid? userId) => userId is Guid id ? ResolveUserName(id) ?? H.UNKNOWN_USER : string.Empty;
+
+    /// <summary>The name of the location at this moment; '' = none, the id when GroupManager does not know it (or has no name for it).</summary>
+    private static string FormatLocation(Guid? locationId, Func<Guid, string?> locationName) =>
+        locationId is Guid id ? locationName(id) is { Length: > 0 } name ? name : id.ToString() : string.Empty;
 
     private static string Trim(string? text) => text?.Trim() ?? string.Empty;
 }

@@ -50,6 +50,9 @@ public static class WorkstationConstants
         public const string DESCRIPTION = "Description";
         public const string ERROR_CODES = "ErrorCodes";
         public const string CURRENT_USER = "CurrentUser";
+
+        /// <summary>The location of GroupManager (FEATURE-2026-005); old and new value are the names, as DeviceManager writes them.</summary>
+        public const string LOCATION = "LocationId";
     }
 
     public static class Tables
@@ -80,8 +83,14 @@ public static class WorkstationConstants
         public const string UPDATE = "funcUpdateWorkstation";
         public const string DELETE = "funcDeleteWorkstation";
 
-        /// <summary>The choices of the window: the error codes of the catalog and the users of UserManager.</summary>
+        /// <summary>The choices of the window: the error codes of the catalog, the users of UserManager and the locations of GroupManager.</summary>
         public const string GET_OPTIONS = "funcGetWorkstationOptions";
+
+        /// <summary>
+        /// FEATURE-2026-006: sets the account (created by the window in UserManager) on a workstation that has none yet. Needs Read and Create
+        /// or Edit; not in <see cref="ALL"/>, which lists the requests of FEATURE-2026-002.
+        /// </summary>
+        public const string ASSIGN_ACCOUNT = "funcAssignWorkstationAccount";
 
         public static readonly IReadOnlyList<string> ALL = [GET_SNAPSHOT, GET, CREATE, UPDATE, DELETE, GET_OPTIONS];
     }
@@ -94,6 +103,7 @@ public static class WorkstationConstants
         public const string UPDATE = "funcResponseUpdateWorkstation";
         public const string DELETE = "funcResponseDeleteWorkstation";
         public const string GET_OPTIONS = "funcResponseGetWorkstationOptions";
+        public const string ASSIGN_ACCOUNT = "funcResponseAssignWorkstationAccount";
     }
 
     public static class Push
@@ -131,6 +141,15 @@ public static class WorkstationConstants
         /// <see cref="Fields.ASSIGNED_WORKSTATION_CODE"/> and <see cref="Fields.ASSIGNED_WORKSTATION_NAME"/>.
         /// </summary>
         public const string USER_ALREADY_ASSIGNED = "WORKSTATION_USER_ALREADY_ASSIGNED";
+
+        /// <summary>A newly set LocationId is not in the Locations of GroupManager (FEATURE-2026-005).</summary>
+        public const string LOCATION_NOT_FOUND = "WORKSTATION_LOCATION_NOT_FOUND";
+
+        /// <summary>A LocationId was newly set but the Locations of GroupManager could not be read (FEATURE-2026-005).</summary>
+        public const string LOCATION_UNAVAILABLE = "WORKSTATION_LOCATION_UNAVAILABLE";
+
+        /// <summary>The workstation already has another account; <see cref="Requests.ASSIGN_ACCOUNT"/> never replaces it (FEATURE-2026-006).</summary>
+        public const string ACCOUNT_ALREADY_SET = "WORKSTATION_ACCOUNT_ALREADY_SET";
     }
 
     /// <summary>Field names used in ValidationErrors[].Field and in the payloads.</summary>
@@ -147,6 +166,12 @@ public static class WorkstationConstants
         public const string CURRENT_USER_ID = "CurrentUserId";
         public const string CURRENT_USER_NAME = "CurrentUserName";
         public const string HISTORY = "History";
+
+        /// <summary>The id of a location of GroupManager (FEATURE-2026-005); null = none.</summary>
+        public const string LOCATION_ID = "LocationId";
+
+        /// <summary>The name of <see cref="LOCATION_ID"/>, looked up when the workstation is read; '' = none or not known to GroupManager.</summary>
+        public const string LOCATION_NAME = "LocationName";
 
         /// <summary>Only in a response rejected with <see cref="MessageKeys.USER_ALREADY_ASSIGNED"/>: the workstation the user is assigned to.</summary>
         public const string ASSIGNED_WORKSTATION_CODE = "AssignedWorkstationCode";

@@ -31,6 +31,12 @@ public sealed class WorkstationRecord
     /// <summary>The user currently working at this workstation; null = nobody.</summary>
     public Guid? CurrentUserId { get; set; }
 
+    /// <summary>
+    /// A location of GroupManager (the list DeviceManager uses for Device.LocationId); null = none. Only the id is stored, the name is
+    /// looked up when the workstation is read (FEATURE-2026-005).
+    /// </summary>
+    public Guid? LocationId { get; set; }
+
     public Guid CreatedBy { get; init; }
     public string CreatedByName { get; init; } = string.Empty;
     public long CreatedAt { get; init; }
@@ -60,6 +66,7 @@ public sealed class WorkstationRecord
         Description = Description,
         ErrorCodeIds = [.. ErrorCodeIds],
         CurrentUserId = CurrentUserId,
+        LocationId = LocationId,
         CreatedBy = CreatedBy,
         CreatedByName = CreatedByName,
         CreatedAt = CreatedAt,
@@ -73,7 +80,11 @@ public sealed class WorkstationRecord
     };
 
     /// <summary>WorkstationSummary (07 §3.2): snapshot, push, marker.</summary>
-    public JObject ToSummaryJson(WorkstationConfig config) => new()
+    /// <param name="resolveLocationName">
+    /// The current name of a location of GroupManager, null when unknown (FEATURE-2026-005). Without it, or for an id GroupManager does not
+    /// know (any more), LocationName is ''; LocationId is always the stored id.
+    /// </param>
+    public JObject ToSummaryJson(WorkstationConfig config, Func<Guid, string?>? resolveLocationName = null) => new()
     {
         ["Id"] = Id.ToString(),
         [WorkstationConstants.Fields.CODE] = Code,
@@ -83,6 +94,8 @@ public sealed class WorkstationRecord
         ["FloorLabel"] = config.GetFloorLabel(Position),
         // lets the error code window list the workstations that use a code without loading every workstation
         [WorkstationConstants.Fields.ERROR_CODE_IDS] = new JArray(ErrorCodeIds.Select(id => id.ToString())),
+        [WorkstationConstants.Fields.LOCATION_ID] = LocationId is Guid locationId ? new JValue(locationId.ToString()) : JValue.CreateNull(),
+        [WorkstationConstants.Fields.LOCATION_NAME] = LocationId is Guid location ? resolveLocationName?.Invoke(location) ?? string.Empty : string.Empty,
         ["Version"] = Version,
     };
 
@@ -91,12 +104,13 @@ public sealed class WorkstationRecord
     /// The current display name of a user, null when unknown. The names are looked up when the detail is read, so a renamed user and
     /// records written while UserManager could not tell the name show the right name; the stored name is only the fallback.
     /// </param>
-    public JObject ToDetailJson(WorkstationConfig config, Func<Guid, string?>? resolveName = null)
+    /// <param name="resolveLocationName">As in <see cref="ToSummaryJson"/>.</param>
+    public JObject ToDetailJson(WorkstationConfig config, Func<Guid, string?>? resolveName = null, Func<Guid, string?>? resolveLocationName = null)
     {
         string NameOf(Guid userId, string storedName) =>
             resolveName?.Invoke(userId) is { Length: > 0 } name ? name : IsIdText(storedName, userId) ? string.Empty : storedName;
 
-        var json = ToSummaryJson(config);
+        var json = ToSummaryJson(config, resolveLocationName);
         json[WorkstationConstants.Fields.NAME] = Name;
         json[WorkstationConstants.Fields.DESCRIPTION] = Description;
         json[WorkstationConstants.Fields.ERROR_CODE_IDS] = new JArray(ErrorCodeIds.Select(id => id.ToString()));

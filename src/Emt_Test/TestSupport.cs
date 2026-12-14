@@ -123,6 +123,15 @@ internal class FakePermissionSource : IPermissionSource
         return Available;
     }
 
+    /// <summary>The logins of UserManager (FEATURE-2026-006).</summary>
+    public List<string> Logins { get; } = [];
+
+    public bool TryGetLogins(out IReadOnlyCollection<string> logins)
+    {
+        logins = Logins;
+        return Available;
+    }
+
     public void Grant(string permission, Guid id)
     {
         if (!Granted.TryGetValue(permission, out var set))

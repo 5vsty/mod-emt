@@ -156,6 +156,8 @@ internal static class WorkstationIlpMapper
         public const string ERROR_CODE_IDS = "ErrorCodeIds";
         /// <summary>The user id or "" for nobody; optional like <see cref="ERROR_CODE_IDS"/>.</summary>
         public const string CURRENT_USER_ID = "CurrentUserId";
+        /// <summary>The id of a location of GroupManager or "" for none; optional like <see cref="ERROR_CODE_IDS"/> (FEATURE-2026-005).</summary>
+        public const string LOCATION_ID = "LocationId";
         /// <summary>The history as one JSON text (WorkstationHistoryJson); optional like the keys above.</summary>
         public const string HISTORY = "History";
         public const string CREATED_BY = "CreatedBy";
@@ -194,6 +196,7 @@ internal static class WorkstationIlpMapper
         SetIfChanged(state, Keys.DESCRIPTION, new StringState(record.Description));
         SetIfChanged(state, Keys.ERROR_CODE_IDS, new StringState(string.Join(",", record.ErrorCodeIds)));
         SetIfChanged(state, Keys.CURRENT_USER_ID, new StringState(record.CurrentUserId?.ToString() ?? string.Empty));
+        SetIfChanged(state, Keys.LOCATION_ID, new StringState(record.LocationId?.ToString() ?? string.Empty));
         SetIfChanged(state, Keys.HISTORY, new StringState(WorkstationHistoryJson.Serialize(record.History)));
         SetIfChanged(state, Keys.CHANGED_BY, new StringState(record.ChangedBy.ToString()));
         SetIfChanged(state, Keys.CHANGED_BY_NAME, new StringState(record.ChangedByName));
@@ -311,6 +314,7 @@ internal static class WorkstationIlpMapper
             Description = description,
             ErrorCodeIds = dict.TryGetString(Keys.ERROR_CODE_IDS, out var errorCodeIds) ? ParseIds(errorCodeIds) : [],
             CurrentUserId = dict.TryGetString(Keys.CURRENT_USER_ID, out var currentUserId) && Guid.TryParse(currentUserId, out var currentUser) && currentUser != Guid.Empty ? currentUser : null,
+            LocationId = dict.TryGetString(Keys.LOCATION_ID, out var locationId) && Guid.TryParse(locationId, out var location) && location != Guid.Empty ? location : null,
             CreatedBy = createdById,
             CreatedByName = createdByName,
             CreatedAt = createdAt,

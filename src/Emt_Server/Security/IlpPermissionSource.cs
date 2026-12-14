@@ -131,6 +131,56 @@ public class IlpPermissionSource : IPermissionSource
         return true;
     }
 
+    /// <summary>
+    /// Every login of users.json (FEATURE-2026-006): the Alias at the top (older schema) and the Alias of every credential. Read directly
+    /// for the same reason as <see cref="TryGetUsers"/>; an entry that cannot be read is skipped.
+    /// </summary>
+    public bool TryGetLogins(out IReadOnlyCollection<string> logins)
+    {
+        logins = [];
+        if (!Ilp.TryGetState(USERS_PATH, out var state) || state is not DictionaryState<StringState, IBaseState> all)
+        {
+            Logging.Log(LogLevel.Warning, $"{LOG_PREFIX} {USERS_PATH} not found or not a dictState");
+            return false;
+        }
+
+        var result = new List<string>();
+        foreach (var (_, userState) in all)
+        {
+            result.AddRange(ReadLogins(userState));
+        }
+
+        logins = result;
+        return true;
+    }
+
+    /// <summary>The logins of one user entry of either schema; none for an entry that is not a dictionary.</summary>
+    internal static IEnumerable<string> ReadLogins(IBaseState state)
+    {
+        if (state is not DictionaryState<StringState, IBaseState> dict)
+        {
+            yield break;
+        }
+
+        var alias = ReadString(dict, UserKeys.ALIAS);
+        if (alias.Length > 0)
+        {
+            yield return alias;
+        }
+
+        if (dict.TryGetValue(new StringState(UserKeys.CREDENTIALS), out var credentialsState) && credentialsState is ListState<IBaseState> credentials)
+        {
+            foreach (var credential in credentials.OfType<DictionaryState<StringState, IBaseState>>())
+            {
+                var login = ReadString(credential, UserKeys.ALIAS);
+                if (login.Length > 0)
+                {
+                    yield return login;
+                }
+            }
+        }
+    }
+
     /// <summary>One user from users.json (see <see cref="TryGetUsers"/>).</summary>
     public bool TryGetUser(Guid userId, out EmtUser user)
     {

@@ -36,29 +36,35 @@ public class WorkstationPushService : IWorkstationObserver
     private readonly WorkstationSubscriberRegistry Subscribers;
     private readonly Func<Guid, bool> CanRead;
     private readonly WorkstationConfig Config;
+    private readonly IWorkstationLocationDirectory? Locations;
 
-    public WorkstationPushService(IWorkstationSender sender, WorkstationSubscriberRegistry subscribers, Func<Guid, bool> canRead, WorkstationConfig config)
+    /// <param name="locations">Gives the summary its LocationName (FEATURE-2026-005); null = LocationName is always ''.</param>
+    public WorkstationPushService(IWorkstationSender sender, WorkstationSubscriberRegistry subscribers, Func<Guid, bool> canRead, WorkstationConfig config, IWorkstationLocationDirectory? locations = null)
     {
         Sender = sender;
         Subscribers = subscribers;
         CanRead = canRead;
         Config = config;
+        Locations = locations;
     }
 
-    public static JArray CreateMessage(Guid workstationId, WorkstationRecord? workstation, WorkstationChangeType changeType, WorkstationConfig config) => new()
+    /// <param name="resolveLocationName">The current name of a location of GroupManager, null when unknown (see <see cref="WorkstationRecord.ToSummaryJson"/>).</param>
+    public static JArray CreateMessage(Guid workstationId, WorkstationRecord? workstation, WorkstationChangeType changeType, WorkstationConfig config, Func<Guid, string?>? resolveLocationName = null) => new()
     {
         new JObject
         {
             [Constants.Frontend.ID] = Constants.Frontend.EMT_GUID,
             [WorkstationConstants.Push.CHANGED] = workstationId.ToString(),
             ["ChangeType"] = changeType.ToString(),
-            ["Workstation"] = workstation?.ToSummaryJson(config) ?? (JToken)JValue.CreateNull(),
+            ["Workstation"] = workstation?.ToSummaryJson(config, resolveLocationName) ?? (JToken)JValue.CreateNull(),
         },
     };
 
     public void OnWorkstationChanged(Guid workstationId, WorkstationRecord? workstation, WorkstationChangeType changeType)
     {
-        var message = CreateMessage(workstationId, workstation, changeType, Config);
+        // the name is only needed when the workstation has a location
+        var locationName = workstation?.LocationId is not null ? WorkstationLocationNames.CreateResolver(Locations) : null;
+        var message = CreateMessage(workstationId, workstation, changeType, Config, locationName);
 
         foreach (var (websocketId, userId) in Subscribers.GetAll())
         {
