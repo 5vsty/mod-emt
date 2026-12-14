@@ -9,45 +9,6 @@ namespace FSDEV.MOD.Emt.Emt_Test;
 [TestClass]
 public class DeleteAndMyErrorsTableTests
 {
-    // ---- delete ----
-
-    [TestMethod]
-    public void UT_DEL_01_A_manager_deletes_an_error_from_ilp_and_the_index_and_the_observers_are_told()
-    {
-        var env = new TestEnvironment();
-        var error = env.Submit(TestEnvironment.Anna);
-
-        var result = env.Errors.Delete(TestEnvironment.Ben, error.Id);
-
-        Assert.IsTrue(result.Successful, result.Reason);
-        Assert.IsFalse(env.Index.TryGet(error.Id, out _));
-        Assert.IsFalse(env.Store.Records.ContainsKey(error.Id));
-        Assert.AreEqual(ErrorChangeType.Deleted, env.Observer.Changes.Last().Type);
-        Assert.AreEqual(error.Id, env.Observer.Changes.Last().Error.Id);
-    }
-
-    [TestMethod]
-    public void UT_DEL_02_Only_managers_may_delete_and_an_unknown_error_is_not_found()
-    {
-        var env = new TestEnvironment();
-        var error = env.Submit(TestEnvironment.Anna);
-
-        Assert.AreEqual(Reasons.FORBIDDEN, env.Errors.Delete(TestEnvironment.Anna, error.Id).Reason, "the reporter may not delete");
-        Assert.IsTrue(env.Index.TryGet(error.Id, out _));
-        Assert.AreEqual(Reasons.NOT_FOUND, env.Errors.Delete(TestEnvironment.Ben, Guid.NewGuid()).Reason);
-    }
-
-    [TestMethod]
-    public void UT_DEL_03_A_failed_ilp_delete_keeps_the_error()
-    {
-        var env = new TestEnvironment();
-        var error = env.Submit(TestEnvironment.Anna);
-        env.Store.FailWrites = true;
-
-        Assert.AreEqual(Reasons.UNAVAILABLE, env.Errors.Delete(TestEnvironment.Ben, error.Id).Reason);
-        Assert.IsTrue(env.Index.TryGet(error.Id, out _));
-    }
-
     // ---- my errors table ----
 
     [TestMethod]
@@ -55,7 +16,6 @@ public class DeleteAndMyErrorsTableTests
     {
         Assert.AreEqual(MyErrorsTables.GetModelId(TestEnvironment.Anna), MyErrorsTables.GetModelId(TestEnvironment.Anna));
         Assert.AreNotEqual(MyErrorsTables.GetModelId(TestEnvironment.Anna), MyErrorsTables.GetModelId(TestEnvironment.Chris));
-        Assert.AreNotEqual(Guid.Parse(Constants.Tables.ERROR_LIST), MyErrorsTables.GetModelId(TestEnvironment.Anna));
     }
 
     [TestMethod]
@@ -114,9 +74,7 @@ public class DeleteAndMyErrorsTableTests
 
     private static ErrorRecord Resolve(TestEnvironment env, ErrorRecord error)
     {
-        var acknowledged = env.Errors.ChangeStatus(TestEnvironment.Ben, error.Id, "Acknowledge", error.Version, null).Value!;
-        var started = env.Errors.ChangeStatus(TestEnvironment.Ben, error.Id, "StartProgress", acknowledged.Version, null).Value!;
-        return env.Errors.ChangeStatus(TestEnvironment.Ben, error.Id, "Resolve", started.Version, "Reader replaced").Value!;
+        return env.Errors.Resolve(TestEnvironment.Ben, error.Id, error.Version, "Reader replaced").Value!;
     }
 
     [TestMethod]
@@ -128,7 +86,7 @@ public class DeleteAndMyErrorsTableTests
         _ = env.Errors.Cancel(TestEnvironment.Anna, cancelled.Id, cancelled.Version, "Pressed by mistake");
         var open = env.Submit(TestEnvironment.Anna);
         var acknowledged = env.Submit(TestEnvironment.Anna);
-        var inHandling = env.Errors.ChangeStatus(TestEnvironment.Ben, acknowledged.Id, "Acknowledge", acknowledged.Version, null).Value!;
+        var inHandling = env.SetLegacyStatus(acknowledged, ErrorStatus.Acknowledged); // an error of an older version that was acknowledged: still active
         var others = Resolve(env, env.Submit(TestEnvironment.Chris));
 
         var result = env.Errors.DismissMyErrors(TestEnvironment.Anna);
@@ -180,18 +138,14 @@ public class DeleteAndMyErrorsTableTests
     // ---- the remark of the technician ("Anmerkung") ----
 
     [TestMethod]
-    public void UT_NOTE_01_The_newest_remark_of_the_handling_side_is_a_column_of_the_table()
+    public void UT_NOTE_01_The_remark_of_the_handling_side_is_the_text_of_the_resolve_and_a_column_of_the_table()
     {
         var env = new TestEnvironment();
         var error = env.Submit(TestEnvironment.Anna);
-        Assert.AreEqual("-", ErrorListTable.ToRow(error)[ErrorListTable.NOTE], "no remark yet");
+        Assert.AreEqual("-", MyErrorsTables.ToRow(error)[MyErrorsTables.NOTE], "no remark yet");
 
-        _ = env.Errors.AddNote(TestEnvironment.Ben, error.Id, "Waiting for the part");
-        env.Index.TryGet(error.Id, out var withNote);
-        Assert.AreEqual("Waiting for the part", ErrorListTable.ToRow(withNote!)[ErrorListTable.NOTE]);
-
-        var resolved = env.Errors.ChangeStatus(TestEnvironment.Ben, error.Id, "Resolve", withNote!.Version, "Reader replaced").Value!;
-        Assert.AreEqual("Reader replaced", ErrorListTable.ToRow(resolved)[ErrorListTable.NOTE], "the text of the newest action wins");
+        var resolved = env.Errors.Resolve(TestEnvironment.Ben, error.Id, error.Version, "Reader replaced").Value!;
+        Assert.AreEqual("Reader replaced", MyErrorsTables.ToRow(resolved)[MyErrorsTables.NOTE]);
     }
 
     [TestMethod]
@@ -199,11 +153,66 @@ public class DeleteAndMyErrorsTableTests
     {
         var env = new TestEnvironment();
         var error = env.Submit(TestEnvironment.Anna);
-        _ = env.Errors.AddNote(TestEnvironment.Ben, error.Id, "On my way");
-        env.Index.TryGet(error.Id, out var current);
 
-        var cancelled = env.Errors.Cancel(TestEnvironment.Anna, error.Id, current!.Version, "Pressed by mistake").Value!;
+        var cancelled = env.Errors.Cancel(TestEnvironment.Anna, error.Id, error.Version, "Pressed by mistake").Value!;
 
-        Assert.AreEqual("On my way", cancelled.GetLatestNote());
+        Assert.AreEqual(string.Empty, cancelled.GetLatestNote());
+    }
+
+    [TestMethod]
+    public void UT_MY_04_My_errors_keep_the_set_of_errors_and_carry_the_button_state_and_the_ticket_status()
+    {
+        var env = new TestEnvironment();
+        var reported = env.Submit(TestEnvironment.Anna);
+        var withTicket = env.Submit(TestEnvironment.Anna);
+        var inProgress = env.Submit(TestEnvironment.Anna);
+        var ended = env.Submit(TestEnvironment.Anna);
+        var ticketA = Guid.NewGuid();
+        var ticketB = Guid.NewGuid();
+        Assert.IsTrue(env.Errors.ApplyTicket(withTicket.Id, new TicketSnapshot(ticketA, "TI00000001", TicketStatuses.OPEN, null, false)));
+        Assert.IsTrue(env.Errors.ApplyTicket(inProgress.Id, new TicketSnapshot(ticketB, "TI00000002", TicketStatuses.OPEN, null, false)));
+        env.TicketStatuses[ticketA] = TicketStatuses.OPEN;
+        env.TicketStatuses[ticketB] = TicketStatuses.IN_PROGRESS;
+        Assert.IsTrue(env.Errors.Cancel(TestEnvironment.Anna, ended.Id, ended.Version, null).Successful);
+        var handler = new Emt_Server.MessageHandler.MessageHandler(env.Errors, env.Admin, env.MyErrors);
+        handler.RegisterHandlers();
+
+        var context = TestEnvironment.CreateContext(TestEnvironment.Anna, new JObject
+        {
+            ["ID"] = Constants.Frontend.EMT_GUID,
+            [Constants.Frontend.Requests.GET_MY_ERRORS] = "token",
+        });
+        handler.HandleMessage(context);
+        var errors = ((JArray)((JObject)context.ResponseQueue.Single()[0])["Errors"]!).Cast<JObject>().ToDictionary(e => e.Value<string>("ErrorId")!);
+
+        Assert.AreEqual(4, errors.Count, "the set is as before: the ended error is still returned (30 days)");
+        Assert.AreEqual("REPORTED", errors[reported.Id.ToString()].Value<string>("ButtonState"));
+        Assert.AreEqual(string.Empty, errors[reported.Id.ToString()].Value<string>("TicketStatus"));
+        Assert.AreEqual("TICKET_CREATED", errors[withTicket.Id.ToString()].Value<string>("ButtonState"));
+        Assert.AreEqual("Open", errors[withTicket.Id.ToString()].Value<string>("TicketStatus"));
+        Assert.AreEqual("IN_PROGRESS", errors[inProgress.Id.ToString()].Value<string>("ButtonState"));
+        Assert.AreEqual("InProgress", errors[inProgress.Id.ToString()].Value<string>("TicketStatus"));
+        Assert.AreEqual(string.Empty, errors[ended.Id.ToString()].Value<string>("ButtonState"), "an ended error has no button");
+        Assert.IsNotNull(errors[reported.Id.ToString()]["AssigneeName"], "the fields of the contract stay");
+    }
+
+    [TestMethod]
+    public void UT_MY_05_The_button_state_of_a_ticket_that_is_done_but_not_yet_applied_is_ticket_created_and_of_an_error_of_an_older_version_follows_its_ticket()
+    {
+        var env = new TestEnvironment();
+        var done = env.Submit(TestEnvironment.Anna);
+        var legacy = env.Submit(TestEnvironment.Anna);
+        var ticketA = Guid.NewGuid();
+        var ticketB = Guid.NewGuid();
+        Assert.IsTrue(env.Errors.ApplyTicket(done.Id, new TicketSnapshot(ticketA, "TI00000001", TicketStatuses.OPEN, null, false)));
+        Assert.IsTrue(env.Errors.ApplyTicket(legacy.Id, new TicketSnapshot(ticketB, "TI00000002", TicketStatuses.OPEN, null, false)));
+        env.TicketStatuses[ticketA] = TicketStatuses.DONE;
+        env.TicketStatuses[ticketB] = TicketStatuses.IN_PROGRESS;
+        Assert.IsTrue(env.Index.TryGet(legacy.Id, out var current));
+        var old = env.SetLegacyStatus(current, ErrorStatus.InProgress); // AC-13: an error of an older version in progress, with a ticket that is in progress
+
+        Assert.AreEqual("TICKET_CREATED", env.Errors.ToSummaryJson(env.Index.TryGet(done.Id, out var doneNow) ? doneNow : done).Value<string>("ButtonState"), "Done is temporary until the error is resolved");
+        Assert.AreEqual("IN_PROGRESS", env.Errors.ToSummaryJson(old).Value<string>("ButtonState"));
+        Assert.AreEqual("InProgress", env.Errors.ToSummaryJson(old).Value<string>("TicketStatus"));
     }
 }

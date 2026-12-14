@@ -104,15 +104,15 @@ public class ErrorIndex
         }
     }
 
-    /// <summary>The errors reported by the user that are still relevant and not dismissed by the user: not final, resolved, or final since at most <paramref name="recentDays"/> days (07 funcGetMyErrors).</summary>
+    /// <summary>The errors reported by the user that are still relevant and not dismissed by the user: active, or ended since at most <paramref name="recentDays"/> days (07 funcGetMyErrors).</summary>
     public List<ErrorRecord> GetOfReporter(Guid userId, long nowMs, int recentDays, int maxCount)
     {
         var cutoff = nowMs - (recentDays * 24L * 60 * 60 * 1000);
         lock (Lock)
         {
             return ErrorsById.Values
-                .Where(e => e.ReporterUserId == userId && e.ReporterDismissedAt == 0 && (!ErrorLifecycle.IsFinal(e.Status) || e.FinalizedAt >= cutoff))
-                .OrderBy(e => e.Status is ErrorStatus.New or ErrorStatus.Acknowledged or ErrorStatus.InProgress ? 0 : 1)
+                .Where(e => e.ReporterUserId == userId && e.ReporterDismissedAt == 0 && (!ErrorLifecycle.IsEnded(e.Status) || e.GetEndedAt() >= cutoff))
+                .OrderBy(e => ErrorLifecycle.IsActive(e.Status) ? 0 : 1)
                 .ThenByDescending(e => e.ReportedAt)
                 .Take(maxCount)
                 .Select(e => e.Clone())
@@ -120,15 +120,24 @@ public class ErrorIndex
         }
     }
 
-    /// <summary>The errors that point to a ticket and are not final and whose ticket is not already gone (a resolved error is one too: its ticket is noted as gone, its status stays): the candidates for "the ticket is gone".</summary>
+    /// <summary>The errors that point to a ticket and are not ended yet: the candidates for "the ticket is gone" (an error that ended, because its ticket was done or gone or by a person, is not looked at any more).</summary>
     public List<ErrorRecord> GetLinkedToTickets()
     {
         lock (Lock)
         {
             return ErrorsById.Values
-                .Where(e => e.TicketGuid is not null && !string.Equals(e.TicketStatus, TicketStatuses.ARCHIVED, StringComparison.Ordinal) && !ErrorLifecycle.IsFinal(e.Status))
+                .Where(e => e.TicketGuid is not null && ErrorLifecycle.IsActive(e.Status))
                 .Select(e => e.Clone())
                 .ToList();
+        }
+    }
+
+    /// <summary>The errors that are linked to the ticket (normally one).</summary>
+    public List<ErrorRecord> GetByTicket(Guid ticketGuid)
+    {
+        lock (Lock)
+        {
+            return ErrorsById.Values.Where(e => e.TicketGuid == ticketGuid).Select(e => e.Clone()).ToList();
         }
     }
 

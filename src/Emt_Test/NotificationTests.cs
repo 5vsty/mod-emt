@@ -102,59 +102,40 @@ public class NotificationTests
     }
 
     [TestMethod]
-    public void UT_NTF_03_Assigning_tells_the_assignee_and_the_reporter_but_not_the_manager_who_assigned()
+    public void UT_NTF_03_Only_a_new_error_is_told_nothing_that_happens_to_it_afterwards_creates_a_notification()
     {
         var env = new TestEnvironment();
         var created = env.Submit(TestEnvironment.Anna);
         var publisher = new FakeNotificationPublisher();
         _ = Attach(env, publisher);
 
-        var result = env.Errors.Assign(TestEnvironment.Ben, created.Id, TestEnvironment.Gil, created.Version);
-        Assert.IsTrue(result.Successful, result.Reason);
+        // the ticket is linked, changes its status and is opened again: nobody is told
+        var ticket = Guid.NewGuid();
+        Assert.IsTrue(env.Errors.ApplyTicket(created.Id, new TicketSnapshot(ticket, "TI00000001", TicketStatuses.OPEN, TestEnvironment.Gil, false)));
+        env.TicketStatuses[ticket] = TicketStatuses.IN_PROGRESS;
+        env.Errors.RefreshTicket(ticket);
 
-        CollectionAssert.AreEquivalent(
-            new[] { (TestEnvironment.Gil, NotificationKinds.ASSIGNED, "gil"), (TestEnvironment.Anna, NotificationKinds.ASSIGNEE_CHANGED, "gil") },
-            publisher.To(created.Id));
-        Assert.IsTrue(publisher.Published.All(p => p.Actor == "ben"));
+        Assert.AreEqual(0, publisher.Published.Count);
+        Assert.AreEqual(0, publisher.Archived.Count, "the error is still active, its notifications stay");
+        Assert.AreEqual(0, NotificationRecipients.Resolve(Reload(env, created.Id), ErrorChangeType.Updated, env.Permissions.HasPermission, () => [TestEnvironment.Ben]).Count);
+        Assert.AreEqual(0, NotificationRecipients.Resolve(Reload(env, created.Id), ErrorChangeType.Refreshed, env.Permissions.HasPermission, () => [TestEnvironment.Ben]).Count);
     }
 
     [TestMethod]
-    public void UT_NTF_04_A_status_change_by_the_assignee_tells_the_reporter_only()
+    public void UT_NTF_04_The_notification_of_a_new_error_has_no_text_of_a_status_and_an_empty_detail()
     {
         var env = new TestEnvironment();
-        var created = env.Submit(TestEnvironment.Anna);
-        _ = env.Errors.Assign(TestEnvironment.Ben, created.Id, TestEnvironment.Gil, created.Version);
         var publisher = new FakeNotificationPublisher();
         _ = Attach(env, publisher);
 
-        _ = env.Errors.ChangeStatus(TestEnvironment.Gil, created.Id, "StartProgress", Reload(env, created.Id).Version, null);
-        _ = env.Errors.ChangeStatus(TestEnvironment.Gil, created.Id, "Resolve", Reload(env, created.Id).Version, "Label roll replaced");
+        _ = env.Submit(TestEnvironment.Anna);
 
-        CollectionAssert.AreEqual(
-            new[] { (TestEnvironment.Anna, NotificationKinds.STATUS_CHANGED, "IN_PROGRESS"), (TestEnvironment.Anna, NotificationKinds.STATUS_CHANGED, "RESOLVED") },
-            publisher.To(created.Id));
-        Assert.AreEqual(0, publisher.Archived.Count, "a resolved error keeps its notifications");
+        Assert.IsTrue(publisher.Published.All(p => p.Message.Kind == NotificationKinds.NEW_ERROR && p.Message.Detail.Length == 0));
+        Assert.AreEqual(0, publisher.Archived.Count, "nothing is archived while the error is active, also not when a manager has read the notification");
     }
 
     [TestMethod]
-    public void UT_NTF_05_A_note_of_a_manager_tells_the_assignee_and_the_reporter()
-    {
-        var env = new TestEnvironment();
-        var created = env.Submit(TestEnvironment.Anna);
-        _ = env.Errors.Assign(TestEnvironment.Ben, created.Id, TestEnvironment.Gil, created.Version);
-        var publisher = new FakeNotificationPublisher();
-        _ = Attach(env, publisher);
-
-        var result = env.Errors.AddNote(TestEnvironment.Ben, created.Id, "Spare part is on its way");
-        Assert.IsTrue(result.Successful, result.Reason);
-
-        CollectionAssert.AreEquivalent(
-            new[] { (TestEnvironment.Gil, NotificationKinds.NOTE_ADDED, "Spare part is on its way"), (TestEnvironment.Anna, NotificationKinds.NOTE_ADDED, "Spare part is on its way") },
-            publisher.To(created.Id));
-    }
-
-    [TestMethod]
-    public void UT_NTF_06_A_cancelled_error_moves_the_earlier_notifications_and_tells_the_managers()
+    public void UT_NTF_06_A_cancelled_error_moves_all_its_notifications_and_tells_nobody()
     {
         var env = new TestEnvironment();
         var publisher = new FakeNotificationPublisher();
@@ -163,39 +144,40 @@ public class NotificationTests
         var earlier = Ids(Reload(env, created.Id));
         Assert.AreEqual(3, earlier.Length);
 
-        var result = env.Errors.Cancel(TestEnvironment.Anna, created.Id, created.Version, "Pressed by mistake");
+        var result = env.Errors.Cancel(TestEnvironment.Anna, created.Id, created.Version, null);
         Assert.IsTrue(result.Successful, result.Reason);
 
-        CollectionAssert.AreEquivalent(earlier, publisher.Archived.ToArray(), "the notifications before the change are in the history");
-        var cancelled = publisher.To(created.Id).Where(p => p.Kind == NotificationKinds.STATUS_CHANGED).ToList();
-        CollectionAssert.AreEquivalent(new[] { TestEnvironment.Ben, TestEnvironment.Gil, TestEnvironment.Hana }, cancelled.Select(c => c.UserId).ToArray());
-        Assert.IsTrue(cancelled.All(c => c.Detail == "CANCELLED"));
+        CollectionAssert.AreEquivalent(earlier, publisher.Archived.ToArray(), "the notifications are in the history");
+        Assert.AreEqual(3, publisher.Published.Count, "no notification of the cancellation");
         var error = Reload(env, created.Id);
-        Assert.AreEqual(ErrorRecord.NOTIFICATION_ACTIVE, error.NotificationState, "the new ones stay until their recipient presses OK");
-        Assert.AreEqual(3, Ids(error).Length);
-        Assert.IsFalse(Ids(error).Intersect(earlier).Any());
+        Assert.AreEqual(ErrorRecord.NOTIFICATION_ARCHIVED, error.NotificationState);
+        Assert.AreEqual(0, Ids(error).Length);
     }
 
     [TestMethod]
-    public void UT_NTF_07_A_resolved_error_keeps_its_notifications_and_closing_it_moves_the_earlier_ones()
+    public void UT_NTF_07_Every_way_to_end_an_error_moves_its_notifications_resolve_by_a_manager_and_ticket_done_or_gone()
     {
         var env = new TestEnvironment();
-        var created = env.Submit(TestEnvironment.Anna);
-        _ = env.Errors.Assign(TestEnvironment.Ben, created.Id, TestEnvironment.Gil, created.Version);
         var publisher = new FakeNotificationPublisher();
         _ = Attach(env, publisher);
-        _ = env.Errors.ChangeStatus(TestEnvironment.Gil, created.Id, "StartProgress", Reload(env, created.Id).Version, null);
-        _ = env.Errors.ChangeStatus(TestEnvironment.Gil, created.Id, "Resolve", Reload(env, created.Id).Version, "Done");
-        Assert.AreEqual(0, publisher.Archived.Count);
-        var beforeClose = Ids(Reload(env, created.Id));
-        Assert.AreEqual(2, beforeClose.Length);
+        var byManager = env.Submit(TestEnvironment.Anna);
+        var byTicket = env.Submit(TestEnvironment.Anna);
+        var byGone = env.Submit(TestEnvironment.Anna);
+        var gone = Guid.NewGuid();
+        Assert.IsTrue(env.Errors.ApplyTicket(byGone.Id, new TicketSnapshot(gone, "TI00000003", TicketStatuses.OPEN, null, false)));
+        Assert.AreEqual(0, publisher.Archived.Count, "a ticket that is opened does not end the error");
+        var all = new[] { byManager, byTicket, byGone }.Select(e => Ids(Reload(env, e.Id))).ToList();
 
-        _ = env.Errors.ChangeStatus(TestEnvironment.Ben, created.Id, "Close", Reload(env, created.Id).Version, null);
+        Assert.IsTrue(env.Errors.Resolve(TestEnvironment.Ben, byManager.Id, byManager.Version, null).Successful);
+        Assert.IsTrue(env.Errors.ApplyTicket(byTicket.Id, new TicketSnapshot(Guid.NewGuid(), "TI00000002", TicketStatuses.DONE, null, false)));
+        Assert.IsTrue(env.Errors.ApplyTicketGone(byGone.Id, gone, "TI00000003"));
 
-        CollectionAssert.AreEquivalent(beforeClose, publisher.Archived.ToArray());
-        var closed = publisher.To(created.Id).Skip(2).ToList();
-        CollectionAssert.AreEquivalent(new[] { TestEnvironment.Gil, TestEnvironment.Anna }, closed.Select(c => c.UserId).ToArray(), "the assignee and the reporter are told, the manager who closed it is not");
-        Assert.IsTrue(closed.All(c => c.Detail == "CLOSED"));
+        CollectionAssert.AreEquivalent(all.SelectMany(ids => ids).ToArray(), publisher.Archived.ToArray());
+        Assert.AreEqual(9, publisher.Published.Count, "nothing new was created");
+        foreach (var error in new[] { byManager, byTicket, byGone })
+        {
+            Assert.AreEqual(ErrorRecord.NOTIFICATION_ARCHIVED, Reload(env, error.Id).NotificationState);
+        }
     }
 
     [TestMethod]
@@ -239,46 +221,21 @@ public class NotificationTests
         _ = env.Errors.Cancel(TestEnvironment.Anna, created.Id, created.Version, "Pressed by mistake");
 
         var kept = Ids(Reload(env, created.Id));
-        CollectionAssert.IsSubsetOf(earlier, kept, "still in the list");
+        CollectionAssert.AreEquivalent(earlier, kept, "still in the list");
         Assert.AreEqual(ErrorRecord.NOTIFICATION_ACTIVE, Reload(env, created.Id).NotificationState);
     }
 
     [TestMethod]
-    public void UT_NTF_11_A_notification_that_its_recipient_dismissed_is_forgotten_and_the_last_one_archives_the_state()
+    public void UT_NTF_12_Somebody_who_lost_the_permission_is_not_told_about_a_new_error()
     {
         var env = new TestEnvironment();
-        var publisher = new FakeNotificationPublisher();
-        var observer = Attach(env, publisher);
-        var created = env.Submit(TestEnvironment.Anna);
-        var ids = Ids(Reload(env, created.Id)).Select(Guid.Parse).ToList();
-
-        observer.NotificationDismissed(created.Id, ids[0]);
-        observer.NotificationDismissed(created.Id, ids[0]);
-        Assert.AreEqual(2, Ids(Reload(env, created.Id)).Length, "dismissing twice changes nothing");
-        Assert.AreEqual(ErrorRecord.NOTIFICATION_ACTIVE, Reload(env, created.Id).NotificationState);
-
-        observer.NotificationDismissed(created.Id, ids[1]);
-        observer.NotificationDismissed(created.Id, ids[2]);
-
-        Assert.AreEqual(0, Ids(Reload(env, created.Id)).Length);
-        Assert.AreEqual(ErrorRecord.NOTIFICATION_ARCHIVED, Reload(env, created.Id).NotificationState);
-    }
-
-    [TestMethod]
-    public void UT_NTF_12_Somebody_who_lost_the_permission_is_not_told()
-    {
-        var env = new TestEnvironment();
-        var created = env.Submit(TestEnvironment.Anna);
-        _ = env.Errors.Assign(TestEnvironment.Ben, created.Id, TestEnvironment.Gil, created.Version);
-        _ = env.Source.Granted[Constants.Permissions.REPORT_ERRORS].Remove(TestEnvironment.Anna);
         _ = env.Source.Granted[Constants.Permissions.MANAGE_ERRORS].Remove(TestEnvironment.Gil);
         var publisher = new FakeNotificationPublisher();
         _ = Attach(env, publisher);
 
-        _ = env.Errors.AddNote(TestEnvironment.Ben, created.Id, "Hello");
+        var created = env.Submit(TestEnvironment.Anna);
 
-        Assert.AreEqual(0, publisher.Published.Count, "the reporter may not report any more and the assignee may not manage errors");
-        Assert.AreEqual(ErrorRecord.NOTIFICATION_NONE, Reload(env, created.Id).NotificationState);
+        CollectionAssert.AreEquivalent(new[] { TestEnvironment.Ben, TestEnvironment.Hana }, publisher.To(created.Id).Select(s => s.UserId).ToArray());
     }
 
     [TestMethod]
@@ -293,37 +250,287 @@ public class NotificationTests
         _ = env.Errors.Cancel(TestEnvironment.Anna, created.Id, created.Version, "Pressed by mistake");
 
         var deadline = DateTime.UtcNow.AddSeconds(5);
-        while (DateTime.UtcNow < deadline && (publisher.Published.Count < 6 || Ids(Reload(env, created.Id)).Length < 3))
+        while (DateTime.UtcNow < deadline && (publisher.Published.Count < 3 || publisher.Archived.Count < 3))
         {
             Thread.Sleep(20);
         }
 
         stop.Cancel();
-        Assert.AreEqual(6, publisher.Published.Count, "3 for the new error, 3 for the cancellation");
-        Assert.AreEqual(3, publisher.Archived.Count, "created first, the first three archived after");
+        Assert.AreEqual(3, publisher.Published.Count, "3 for the new error, none for the cancellation");
+        Assert.AreEqual(3, publisher.Archived.Count, "created first, then archived because the error ended");
         Assert.AreEqual(NotificationKinds.NEW_ERROR, publisher.Published[0].Message.Kind);
-        Assert.AreEqual(NotificationKinds.STATUS_CHANGED, publisher.Published[5].Message.Kind);
     }
 
     [TestMethod]
-    public void UT_NTF_14_The_words_of_a_status_and_a_severity_are_given_in_german_and_english()
-    {
-        Assert.AreEqual("In Bearbeitung", NotificationTexts.Detail(NotificationKinds.STATUS_CHANGED, "IN_PROGRESS", true));
-        Assert.AreEqual("In progress", NotificationTexts.Detail(NotificationKinds.STATUS_CHANGED, "IN_PROGRESS", false));
-        Assert.AreEqual("Kritisch", NotificationTexts.Detail(NotificationKinds.SEVERITY_CHANGED, "Critical", true));
-        Assert.AreEqual("gil", NotificationTexts.Detail(NotificationKinds.ASSIGNED, "gil", true), "a name stays");
-        Assert.AreEqual("odd", NotificationTexts.Detail(NotificationKinds.STATUS_CHANGED, "odd", false), "an unknown value stays");
-    }
-
-    [TestMethod]
-    public void UT_NTF_15_A_new_error_has_a_type_for_each_severity_and_the_other_kinds_one_type()
+    public void UT_NTF_15_A_new_error_has_a_type_for_each_severity()
     {
         Assert.AreEqual("EMT_NOTIF_NEW_ERROR_CRITICAL", IlpNotificationPublisher.GetTypeIdentifier(NotificationKinds.NEW_ERROR, Severity.Critical));
-        Assert.AreEqual("EMT_NOTIF_ASSIGNED", IlpNotificationPublisher.GetTypeIdentifier(NotificationKinds.ASSIGNED, Severity.Critical));
+        Assert.AreEqual("EMT_NOTIF_NEW_ERROR_INFO", IlpNotificationPublisher.GetTypeIdentifier(NotificationKinds.NEW_ERROR, Severity.Info));
     }
 
     [TestMethod]
-    public void UT_NTF_17_The_open_button_asks_the_page_of_the_recipient_to_open_the_error_and_nobody_else_even_when_the_notification_cannot_be_archived()
+    public void UT_NTF_20_A_notification_whose_archiving_failed_is_archived_by_the_next_sweep()
+    {
+        var env = new TestEnvironment();
+        var publisher = new FakeNotificationPublisher();
+        var observer = Attach(env, publisher);
+        var created = env.Submit(TestEnvironment.Anna);
+        var ids = Ids(Reload(env, created.Id));
+        publisher.FailArchive = true;
+
+        Assert.IsTrue(env.Errors.Resolve(TestEnvironment.Ben, created.Id, created.Version, null).Successful);
+        Assert.AreEqual(ErrorRecord.NOTIFICATION_ACTIVE, Reload(env, created.Id).NotificationState, "the Notifications module was down");
+        Assert.AreEqual(0, publisher.Archived.Count);
+
+        observer.SweepEnded();
+        Assert.AreEqual(0, publisher.Archived.Count, "still down");
+        Assert.AreEqual(ErrorRecord.NOTIFICATION_ACTIVE, Reload(env, created.Id).NotificationState);
+
+        publisher.FailArchive = false;
+        observer.SweepEnded();
+
+        CollectionAssert.AreEquivalent(ids, publisher.Archived, "one for each manager");
+        Assert.AreEqual(ErrorRecord.NOTIFICATION_ARCHIVED, Reload(env, created.Id).NotificationState);
+        Assert.AreEqual(string.Empty, Reload(env, created.Id).NotificationId);
+    }
+
+    [TestMethod]
+    public void UT_NTF_21_The_sweep_archives_the_notifications_of_an_error_that_ended_before_this_version_and_leaves_active_errors_alone()
+    {
+        var env = new TestEnvironment();
+        var publisher = new FakeNotificationPublisher();
+        var observer = Attach(env, publisher);
+        var legacy = env.Submit(TestEnvironment.Anna);
+        var active = env.Submit(TestEnvironment.Anna);
+        _ = env.SetLegacyStatus(Reload(env, legacy.Id), ErrorStatus.Resolved);
+        var legacyIds = Ids(Reload(env, legacy.Id));
+        Assert.AreEqual(ErrorRecord.NOTIFICATION_ACTIVE, Reload(env, legacy.Id).NotificationState, "a legacy resolved error still has active notifications");
+
+        observer.SweepEnded();
+
+        CollectionAssert.AreEquivalent(legacyIds, publisher.Archived);
+        Assert.AreEqual(ErrorRecord.NOTIFICATION_ARCHIVED, Reload(env, legacy.Id).NotificationState);
+        Assert.AreEqual(ErrorRecord.NOTIFICATION_ACTIVE, Reload(env, active.Id).NotificationState, "an active error keeps its notifications");
+
+        observer.SweepEnded();
+        Assert.AreEqual(legacyIds.Length, publisher.Archived.Count, "nothing is archived twice");
+    }
+
+    private static List<string> ChangedKeys(FakeIlp ilp) =>
+        ilp.Sent.SelectMany(request => request.Changes).Select(change => (change.GetType().GetProperty("FutureState")?.GetValue(change) ?? change.GetType().GetProperty("FormerState")?.GetValue(change)) as FSDEV.ILP.Intralogistikplattform.SystemState.States.IBaseState).Where(state => state is not null).Select(state => state!.Key).ToList();
+
+    private static FakeIlp IlpWithType(string identifier, params (string Key, string Label)[] buttons)
+    {
+        var ilp = new FakeIlp();
+        var types = new FSDEV.ILP.Intralogistikplattform.SystemState.States.CollectionStates.DictionaryState<FSDEV.ILP.Intralogistikplattform.SystemState.States.PrimitiveStates.StringState, FSDEV.ILP.Intralogistikplattform.SystemState.States.IBaseState>(FSDEV.MOD.Notifications.Notifications.Constants.Ilp.Paths.NOTIFICATION_TYPES_JSON);
+        types[new FSDEV.ILP.Intralogistikplattform.SystemState.States.PrimitiveStates.StringState(identifier)] = new FSDEV.MOD.Notifications.Notifications.NotificationType(Guid.NewGuid(), identifier, "EMT_NOTIF_NEW_ERROR", "EMT_NOTIFICATION_INSTRUCTIONS", "ERR", [], new Dictionary<string, object> { ["ErrorNumber"] = string.Empty }, buttons.Select(b => new FSDEV.MOD.Notifications.Notifications.Button(b.Key, b.Label)).ToList()).ToIlpState();
+        ilp.Put(types);
+        return ilp;
+    }
+
+    [TestMethod]
+    public void UT_NTF_22_A_type_that_stores_the_ok_button_is_rewritten_to_the_open_button_only_and_nothing_else_changes()
+    {
+        const string identifier = "EMT_NOTIF_NEW_ERROR_ERR";
+        var ilp = IlpWithType(identifier, ("OPEN", "EMT_NOTIFICATION_OPEN"), ("OK", "EMT_NOTIFICATION_OK"));
+        var publisher = new IlpNotificationPublisher(ilp, "Emt", Guid.NewGuid());
+
+        Assert.IsTrue(publisher.TryRewriteStoredButtons(identifier));
+
+        Assert.AreEqual(1, ilp.Sent.Count);
+        var keys = ChangedKeys(ilp);
+        Assert.IsTrue(keys.Any(key => key.EndsWith("/Buttons/1/Key", StringComparison.Ordinal)), "the stored OK button is deleted");
+        Assert.IsFalse(keys.Any(key => key.EndsWith("/Buttons/0/Key", StringComparison.Ordinal)), "the Open button stays as it is");
+        Assert.IsTrue(keys.Where(key => key.Contains("/Buttons/", StringComparison.Ordinal) is false).All(key => key.EndsWith("/" + identifier, StringComparison.Ordinal) || key.EndsWith("notificationTypes.json", StringComparison.Ordinal) || key.EndsWith("/Buttons", StringComparison.Ordinal)),
+            "id, message, instructions, severity, notes and custom fields are not touched: " + string.Join(", ", keys));
+    }
+
+    [TestMethod]
+    public void UT_NTF_23_A_type_that_stores_the_open_button_only_is_not_written_again()
+    {
+        const string identifier = "EMT_NOTIF_NEW_ERROR_ERR";
+        var ilp = IlpWithType(identifier, ("OPEN", "EMT_NOTIFICATION_OPEN"));
+        var publisher = new IlpNotificationPublisher(ilp, "Emt", Guid.NewGuid());
+
+        Assert.IsTrue(publisher.TryRewriteStoredButtons(identifier));
+        Assert.IsTrue(publisher.TryRewriteStoredButtons(identifier));
+        Assert.IsFalse(publisher.TryRewriteStoredButtons("EMT_NOTIF_NOT_THERE"));
+
+        Assert.AreEqual(0, ilp.Sent.Count, "no write at every start");
+    }
+
+    [TestMethod]
+    public void UT_NTF_24_A_failed_write_of_the_buttons_is_reported_and_does_not_throw()
+    {
+        const string identifier = "EMT_NOTIF_NEW_ERROR_ERR";
+        var ilp = IlpWithType(identifier, ("OPEN", "EMT_NOTIFICATION_OPEN"), ("OK", "EMT_NOTIFICATION_OK"));
+        ilp.Response = FSDEV.ILP.Intralogistikplattform.SystemState.ExecutionResponse.REJECTED_SANITY_CHECKS_FAILED;
+
+        Assert.IsFalse(new IlpNotificationPublisher(ilp, "Emt", Guid.NewGuid()).TryRewriteStoredButtons(identifier));
+    }
+
+    private static readonly (string Key, string Label)[] OpenAndOk = [("OPEN", "EMT_NOTIFICATION_OPEN"), ("OK", "EMT_NOTIFICATION_OK")];
+    private static readonly (string Key, string Label)[] OpenOnly = [("OPEN", "EMT_NOTIFICATION_OPEN")];
+
+    private static FSDEV.ILP.Intralogistikplattform.SystemState.States.CollectionStates.DictionaryState<FSDEV.ILP.Intralogistikplattform.SystemState.States.PrimitiveStates.StringState, FSDEV.ILP.Intralogistikplattform.SystemState.States.IBaseState> TypesWith(params (string Identifier, (string Key, string Label)[] Buttons)[] types)
+    {
+        var dict = new FSDEV.ILP.Intralogistikplattform.SystemState.States.CollectionStates.DictionaryState<FSDEV.ILP.Intralogistikplattform.SystemState.States.PrimitiveStates.StringState, FSDEV.ILP.Intralogistikplattform.SystemState.States.IBaseState>(FSDEV.MOD.Notifications.Notifications.Constants.Ilp.Paths.NOTIFICATION_TYPES_JSON);
+        foreach (var (identifier, buttons) in types)
+        {
+            dict[new FSDEV.ILP.Intralogistikplattform.SystemState.States.PrimitiveStates.StringState(identifier)] = new FSDEV.MOD.Notifications.Notifications.NotificationType(Guid.NewGuid(), identifier, "EMT_NOTIF_NEW_ERROR", "EMT_NOTIFICATION_INSTRUCTIONS", "ERR", [], new Dictionary<string, object> { ["ErrorNumber"] = string.Empty }, buttons.Select(b => new FSDEV.MOD.Notifications.Notifications.Button(b.Key, b.Label)).ToList()).ToIlpState();
+        }
+
+        return dict;
+    }
+
+    [TestMethod]
+    public void UT_NTF_25_The_warning_and_the_error_type_are_each_rewritten_with_a_change_of_their_own_entry_only()
+    {
+        // D-01: at the start of 2026-12-11 the WARNING type was rewritten, the ERROR type sent right after it kept OPEN + OK; the whole types dictionary was sent each time
+        const string warning = "EMT_NOTIF_NEW_ERROR_WARNING";
+        const string error = "EMT_NOTIF_NEW_ERROR_ERROR";
+        var ilp = new FakeIlp();
+        ilp.Put(TypesWith((warning, OpenAndOk), (error, OpenAndOk)));
+        var publisher = new IlpNotificationPublisher(ilp, "Emt", Guid.NewGuid());
+
+        Assert.IsTrue(publisher.TryRewriteStoredButtons(warning, out var warningWritten));
+        Assert.IsTrue(publisher.TryRewriteStoredButtons(error, out var errorWritten));
+
+        Assert.IsTrue(warningWritten && errorWritten);
+        Assert.AreEqual(2, ilp.Sent.Count, "one change request per type");
+        var typesPath = FSDEV.MOD.Notifications.Notifications.Constants.Ilp.Paths.NOTIFICATION_TYPES_JSON;
+        for (var i = 0; i < 2; i++)
+        {
+            var own = i == 0 ? warning : error;
+            var other = i == 0 ? error : warning;
+            var keys = ilp.Sent[i].Changes.Select(change => (change.GetType().GetProperty("FutureState")?.GetValue(change) ?? change.GetType().GetProperty("FormerState")?.GetValue(change)) as FSDEV.ILP.Intralogistikplattform.SystemState.States.IBaseState).Where(state => state is not null).Select(state => state!.Key).ToList();
+            Assert.IsTrue(keys.Count > 0);
+            Assert.IsTrue(keys.All(key => key.StartsWith($"{typesPath}/{own}/", StringComparison.Ordinal) || key == $"{typesPath}/{own}"), $"only the entry of {own} is in the request: " + string.Join(", ", keys));
+            Assert.IsFalse(keys.Any(key => key.Contains(other, StringComparison.Ordinal)), $"nothing of {other}");
+            Assert.IsTrue(keys.Any(key => key.EndsWith($"{own}/Buttons/1/Key", StringComparison.Ordinal)), "the OK button of the type is deleted");
+        }
+    }
+
+    [TestMethod]
+    public void UT_NTF_26_A_written_type_is_read_again_until_it_stores_the_open_button_only()
+    {
+        const string error = "EMT_NOTIF_NEW_ERROR_ERROR";
+        var ilp = new FakeIlp();
+        ilp.Put(TypesWith((error, OpenAndOk)));
+        var publisher = new IlpNotificationPublisher(ilp, "Emt", Guid.NewGuid());
+
+        publisher.RewriteStoredButtonsAndRemember(error);
+        Assert.AreEqual(1, ilp.Sent.Count);
+        Assert.IsTrue(publisher.HasButtonsToCheck, "a write was sent: it is read again later");
+
+        // the write did not reach ILP (the fake does not apply it): the next check writes again
+        publisher.CheckStoredButtons();
+        Assert.AreEqual(2, ilp.Sent.Count);
+        Assert.IsTrue(publisher.HasButtonsToCheck);
+
+        // ILP stores the Open button only now: the check is done and writes nothing
+        ilp.Put(TypesWith((error, OpenOnly)));
+        publisher.CheckStoredButtons();
+        Assert.AreEqual(2, ilp.Sent.Count);
+        Assert.IsFalse(publisher.HasButtonsToCheck);
+
+        // a type that already stores Open only is not remembered at all
+        publisher.RewriteStoredButtonsAndRemember(error);
+        Assert.IsFalse(publisher.HasButtonsToCheck);
+        Assert.AreEqual(2, ilp.Sent.Count);
+    }
+
+    [TestMethod]
+    public void UT_NTF_27_A_type_that_cannot_be_written_is_given_up_after_the_last_check()
+    {
+        const string error = "EMT_NOTIF_NEW_ERROR_ERROR";
+        var ilp = new FakeIlp();
+        ilp.Put(TypesWith((error, OpenAndOk)));
+        ilp.Response = FSDEV.ILP.Intralogistikplattform.SystemState.ExecutionResponse.REJECTED_SANITY_CHECKS_FAILED;
+        var publisher = new IlpNotificationPublisher(ilp, "Emt", Guid.NewGuid());
+
+        publisher.RewriteStoredButtonsAndRemember(error);
+        for (var i = 1; i < IlpNotificationPublisher.MAX_BUTTON_CHECKS; i++)
+        {
+            publisher.CheckStoredButtons();
+            Assert.IsTrue(publisher.HasButtonsToCheck, $"still checked after {i} checks");
+        }
+
+        publisher.CheckStoredButtons();
+        Assert.IsFalse(publisher.HasButtonsToCheck, "given up, not written every 10 s for ever");
+        Assert.AreEqual(1 + IlpNotificationPublisher.MAX_BUTTON_CHECKS, ilp.Sent.Count);
+    }
+
+    [TestMethod]
+    public void UT_NTF_28_A_check_of_the_stored_buttons_that_throws_counts_as_a_failed_check()
+    {
+        const string error = "EMT_NOTIF_NEW_ERROR_ERROR";
+        var ilp = new FakeIlp();
+        ilp.Put(TypesWith((error, OpenAndOk)));
+        ilp.Response = FSDEV.ILP.Intralogistikplattform.SystemState.ExecutionResponse.REJECTED_SANITY_CHECKS_FAILED;
+        var publisher = new IlpNotificationPublisher(ilp, "Emt", Guid.NewGuid());
+        publisher.RewriteStoredButtonsAndRemember(error);
+        ilp.Failure = new InvalidOperationException("the connection to ILP failed");
+
+        for (var i = 1; i < IlpNotificationPublisher.MAX_BUTTON_CHECKS; i++)
+        {
+            publisher.CheckStoredButtons();
+            Assert.IsTrue(publisher.HasButtonsToCheck, $"still checked after {i} failed checks");
+        }
+
+        publisher.CheckStoredButtons();
+        Assert.IsFalse(publisher.HasButtonsToCheck, "CR-01: a check that throws does not escape and still counts, the type is given up after the last check");
+    }
+
+    [TestMethod]
+    public void UT_NTF_29_A_failing_step_of_the_background_pass_neither_throws_nor_stops_the_other_steps_or_the_next_passes()
+    {
+        const string error = "EMT_NOTIF_NEW_ERROR_ERROR";
+        var ilp = new FakeIlp();
+        ilp.Put(TypesWith((error, OpenAndOk)));
+        ilp.Response = FSDEV.ILP.Intralogistikplattform.SystemState.ExecutionResponse.REJECTED_SANITY_CHECKS_FAILED;
+        var publisher = new IlpNotificationPublisher(ilp, "Emt", Guid.NewGuid());
+        publisher.RewriteStoredButtonsAndRemember(error);
+        var sweeps = 0;
+        var maintenance = new NotificationMaintenance(publisher, () =>
+        {
+            sweeps++;
+            throw new InvalidOperationException("the sweep failed");
+        });
+        var start = new DateTime(2026, 12, 11, 8, 0, 0, DateTimeKind.Utc);
+
+        maintenance.RunOnce(start);
+        Assert.AreEqual(2, ilp.Sent.Count, "the stored buttons are checked (and written again) in the pass");
+        Assert.AreEqual(1, sweeps, "the sweep runs at the start");
+
+        maintenance.RunOnce(start.AddSeconds(10));
+        Assert.AreEqual(3, ilp.Sent.Count, "the pass after a failed sweep still checks the buttons");
+        Assert.AreEqual(1, sweeps, "the sweep runs every 5 minutes, not every pass");
+
+        ilp.Failure = new InvalidOperationException("the connection to ILP failed");
+        maintenance.RunOnce(start + NotificationMaintenance.SweepInterval);
+        Assert.AreEqual(2, sweeps, "a check and a registration that throw do not stop the sweep of the same pass");
+
+        ilp.Failure = null;
+        ilp.Response = FSDEV.ILP.Intralogistikplattform.SystemState.ExecutionResponse.SUCCEEDED;
+        var sent = ilp.Sent.Count;
+        maintenance.RunOnce(start + NotificationMaintenance.SweepInterval + TimeSpan.FromSeconds(10));
+        Assert.AreEqual(sent + 1, ilp.Sent.Count, "once ILP works again the next pass writes the buttons again");
+    }
+
+    [TestMethod]
+    public void UT_NTF_19_The_notification_has_the_open_button_only()
+    {
+        var publisher = new IlpNotificationPublisher(new FakeIlp(), "Emt", Guid.NewGuid());
+
+        var buttons = publisher.CreateButtons();
+
+        Assert.AreEqual(1, buttons.Count, "FEATURE-2026-007: no OK button, a notification is not hidden by reading it");
+        Assert.IsTrue(buttons[0].GetType().GetProperties().Any(property => Equals(property.GetValue(buttons[0]), "OPEN")), "the one button is Open");
+    }
+
+    [TestMethod]
+    public void UT_NTF_17_The_open_button_asks_the_page_of_the_recipient_to_open_the_error_and_nobody_else()
     {
         var errorId = Guid.NewGuid();
         var notification = FSDEV.MOD.Notifications.Notifications.Notification.CreateNewNotification("EMT_NOTIF_NEW_ERROR_ERROR", errorId, Guid.NewGuid(), TestEnvironment.Gil, "Emt", new Dictionary<string, object>());

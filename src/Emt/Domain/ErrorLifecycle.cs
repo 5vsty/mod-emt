@@ -1,47 +1,42 @@
 namespace FSDEV.MOD.Emt.Emt.Domain;
 
+/// <summary>The state of the button of an error on the operator page (FEATURE-2026-007, 02-ba-design-AB 4.1): derived, never stored.</summary>
+public static class ButtonStates
+{
+    /// <summary>The error is reported, there is no ticket yet.</summary>
+    public const string REPORTED = "REPORTED";
+    public const string TICKET_CREATED = "TICKET_CREATED";
+    public const string IN_PROGRESS = "IN_PROGRESS";
+
+    /// <summary>The error is ended: the button is normal again.</summary>
+    public const string NONE = "";
+}
+
 /// <summary>
-/// The only place that knows which status changes are allowed (05 § Vòng đời, BR-11..BR-14).
+/// The only place that knows which status changes are allowed (FEATURE-2026-007, B1). An error is active (NEW, and the ACKNOWLEDGED / IN_PROGRESS of older
+/// data) until it is resolved (by an error manager, or because its ticket is done or gone) or cancelled (by its reporter). CLOSED and REJECTED are only read.
 /// </summary>
 public static class ErrorLifecycle
 {
-    public static bool IsFinal(ErrorStatus status) => status is ErrorStatus.Closed or ErrorStatus.Rejected or ErrorStatus.Cancelled;
+    /// <summary>Resolved, cancelled, and the closed / rejected of older data: nothing can change any more.</summary>
+    public static bool IsEnded(ErrorStatus status) => status is ErrorStatus.Resolved or ErrorStatus.Closed or ErrorStatus.Rejected or ErrorStatus.Cancelled;
 
-    /// <summary>Notes and severity changes are possible in every status except the final ones.</summary>
-    public static bool CanAddNoteOrChangeSeverity(ErrorStatus status) => !IsFinal(status);
-
-    /// <summary>Assignment is only possible while the error is still being worked on.</summary>
-    public static bool CanAssign(ErrorStatus status) => status is ErrorStatus.New or ErrorStatus.Acknowledged or ErrorStatus.InProgress;
-
-    public static bool RequiresText(ErrorAction action) => action is ErrorAction.Resolve or ErrorAction.Reopen or ErrorAction.Reject or ErrorAction.Cancel;
-
-    /// <summary>Cancel is the action of the reporter (an error manager may cancel a report as well), all others are actions of an error manager.</summary>
-    public static bool IsReporterAction(ErrorAction action) => action == ErrorAction.Cancel;
+    public static bool IsActive(ErrorStatus status) => !IsEnded(status);
 
     public static bool TryGetTarget(ErrorStatus from, ErrorAction action, out ErrorStatus to)
     {
         to = default;
-        switch (action, from)
+        if (!IsActive(from))
         {
-            case (ErrorAction.Acknowledge, ErrorStatus.New):
-                to = ErrorStatus.Acknowledged;
-                return true;
-            case (ErrorAction.StartProgress, ErrorStatus.New or ErrorStatus.Acknowledged):
-                to = ErrorStatus.InProgress;
-                return true;
-            case (ErrorAction.Resolve, ErrorStatus.New or ErrorStatus.Acknowledged or ErrorStatus.InProgress):
+            return false;
+        }
+
+        switch (action)
+        {
+            case ErrorAction.Resolve:
                 to = ErrorStatus.Resolved;
                 return true;
-            case (ErrorAction.Reopen, ErrorStatus.Resolved):
-                to = ErrorStatus.InProgress;
-                return true;
-            case (ErrorAction.Close, ErrorStatus.Resolved):
-                to = ErrorStatus.Closed;
-                return true;
-            case (ErrorAction.Reject, ErrorStatus.New or ErrorStatus.Acknowledged):
-                to = ErrorStatus.Rejected;
-                return true;
-            case (ErrorAction.Cancel, ErrorStatus.New):
+            case ErrorAction.Cancel:
                 to = ErrorStatus.Cancelled;
                 return true;
             default:
@@ -49,24 +44,47 @@ public static class ErrorLifecycle
         }
     }
 
+    /// <summary>The state of the button of the error; <paramref name="ticketStatus"/> is the status of the ticket read from the ticketing module (empty when there is none or it is not known yet).</summary>
+    public static string GetButtonState(ErrorStatus status, bool hasTicket, string ticketStatus)
+    {
+        if (IsEnded(status))
+        {
+            return ButtonStates.NONE;
+        }
+
+        if (!hasTicket)
+        {
+            return ButtonStates.REPORTED;
+        }
+
+        return string.Equals(ticketStatus, TicketStatuses.IN_PROGRESS, StringComparison.Ordinal) ? ButtonStates.IN_PROGRESS : ButtonStates.TICKET_CREATED;
+    }
+
     /// <summary>
-    /// The actions the given user may execute on the error right now (used for AllowedActions in the detail response).
+    /// The actions the given user may execute on the error right now (used for AllowedActions in the detail response): an error manager may create the
+    /// ticket (as long as there is none) and resolve, the reporter may cancel as long as there is no ticket.
     /// </summary>
-    public static List<ErrorAction> GetAllowedActions(ErrorStatus status, bool isManager, bool isReporter)
+    public static List<ErrorAction> GetAllowedActions(ErrorStatus status, bool isManager, bool isReporter, bool hasTicket)
     {
         var result = new List<ErrorAction>();
-        foreach (var action in Enum.GetValues<ErrorAction>())
+        if (!IsActive(status))
         {
-            if (!TryGetTarget(status, action, out _))
-            {
-                continue;
-            }
+            return result;
+        }
 
-            var allowed = IsReporterAction(action) ? isReporter || isManager : isManager;
-            if (allowed)
-            {
-                result.Add(action);
-            }
+        if (isManager && !hasTicket)
+        {
+            result.Add(ErrorAction.CreateTicket);
+        }
+
+        if (isManager)
+        {
+            result.Add(ErrorAction.Resolve);
+        }
+
+        if (isReporter && !hasTicket)
+        {
+            result.Add(ErrorAction.Cancel);
         }
 
         return result;

@@ -33,13 +33,8 @@ public class SecurityTests
         [Constants.Frontend.Requests.GET_MY_ERRORS] = Request(Constants.Frontend.Requests.GET_MY_ERRORS),
         [Constants.Frontend.Requests.DISMISS_MY_ERRORS] = Request(Constants.Frontend.Requests.DISMISS_MY_ERRORS),
         [Constants.Frontend.Requests.CANCEL_ERROR] = Request(Constants.Frontend.Requests.CANCEL_ERROR, ("ErrorId", errorId.ToString()), ("ExpectedVersion", 1), ("Text", "x")),
-        [Constants.Frontend.Requests.DELETE_ERROR] = Request(Constants.Frontend.Requests.DELETE_ERROR, ("ErrorId", errorId.ToString())),
         [Constants.Frontend.Requests.GET_ERROR_DETAIL] = Request(Constants.Frontend.Requests.GET_ERROR_DETAIL, ("ErrorId", errorId.ToString())),
-        [Constants.Frontend.Requests.CHANGE_ERROR_STATUS] = Request(Constants.Frontend.Requests.CHANGE_ERROR_STATUS, ("ErrorId", errorId.ToString()), ("Action", "Resolve"), ("ExpectedVersion", 1), ("Text", "x")),
-        [Constants.Frontend.Requests.ASSIGN_ERROR] = Request(Constants.Frontend.Requests.ASSIGN_ERROR, ("ErrorId", errorId.ToString()), ("AssigneeUserId", TestEnvironment.Ben.ToString()), ("ExpectedVersion", 1)),
-        [Constants.Frontend.Requests.CHANGE_ERROR_SEVERITY] = Request(Constants.Frontend.Requests.CHANGE_ERROR_SEVERITY, ("ErrorId", errorId.ToString()), ("Severity", "Critical"), ("ExpectedVersion", 1)),
-        [Constants.Frontend.Requests.ADD_ERROR_NOTE] = Request(Constants.Frontend.Requests.ADD_ERROR_NOTE, ("ErrorId", errorId.ToString()), ("Text", "x")),
-        [Constants.Frontend.Requests.GET_ASSIGNABLE_USERS] = Request(Constants.Frontend.Requests.GET_ASSIGNABLE_USERS),
+        [Constants.Frontend.Requests.RESOLVE_ERROR] = Request(Constants.Frontend.Requests.RESOLVE_ERROR, ("ErrorId", errorId.ToString()), ("ExpectedVersion", 1), ("Text", "x")),
         [Constants.Frontend.Requests.GET_ERROR_CODES] = Request(Constants.Frontend.Requests.GET_ERROR_CODES),
         [Constants.Frontend.Requests.SAVE_ERROR_CODE] = Request(Constants.Frontend.Requests.SAVE_ERROR_CODE, ("Code", "NEW-1"), ("Title", "a"), ("DefaultSeverity", "Error"), ("Active", true)),
         [Constants.Frontend.Requests.DELETE_ERROR_CODE] = Request(Constants.Frontend.Requests.DELETE_ERROR_CODE, ("ErrorCodeId", codeId.ToString())),
@@ -102,9 +97,9 @@ public class SecurityTests
         var requests = ValidRequests(error.Id, env.GenCode);
 
         var report = new[] { Constants.Frontend.Requests.GET_REPORT_FORM_DATA, Constants.Frontend.Requests.SUBMIT_ERROR, Constants.Frontend.Requests.GET_MY_ERRORS, Constants.Frontend.Requests.DISMISS_MY_ERRORS };
-        // cancelling a report: the reporter or an error manager
+        // cancelling a report: the reporter (an error manager has no use for it, it is answered NotReporter)
         var reportOrManage = new[] { Constants.Frontend.Requests.CANCEL_ERROR };
-        var manage = new[] { Constants.Frontend.Requests.CHANGE_ERROR_STATUS, Constants.Frontend.Requests.ASSIGN_ERROR, Constants.Frontend.Requests.CHANGE_ERROR_SEVERITY, Constants.Frontend.Requests.ADD_ERROR_NOTE, Constants.Frontend.Requests.GET_ASSIGNABLE_USERS, Constants.Frontend.Requests.DELETE_ERROR };
+        var manage = new[] { Constants.Frontend.Requests.RESOLVE_ERROR };
         var catalog = new[] { Constants.Frontend.Requests.GET_ERROR_CODES, Constants.Frontend.Requests.SAVE_ERROR_CODE, Constants.Frontend.Requests.DELETE_ERROR_CODE, Constants.Frontend.Requests.GET_SETTINGS, Constants.Frontend.Requests.SAVE_SETTINGS };
 
         // dora has no permission at all
@@ -142,39 +137,41 @@ public class SecurityTests
 
         var asManager = env.Errors.GetDetail(TestEnvironment.Ben, error.Id);
         Assert.IsTrue(asManager.Successful);
-        CollectionAssert.AreEquivalent(new[] { ErrorAction.Acknowledge, ErrorAction.StartProgress, ErrorAction.Resolve, ErrorAction.Reject, ErrorAction.Cancel }, asManager.Value!.AllowedActions);
+        CollectionAssert.AreEquivalent(new[] { ErrorAction.CreateTicket, ErrorAction.Resolve }, asManager.Value!.AllowedActions);
 
         var asReporter = env.Errors.GetDetail(TestEnvironment.Anna, error.Id);
         Assert.IsTrue(asReporter.Successful);
-        CollectionAssert.AreEqual(new[] { ErrorAction.Cancel }, asReporter.Value!.AllowedActions, "read only, apart from cancelling the own new error");
+        CollectionAssert.AreEqual(new[] { ErrorAction.Cancel }, asReporter.Value!.AllowedActions, "read only, apart from cancelling the own error that has no ticket");
 
         Assert.AreEqual(Reasons.FORBIDDEN, env.Errors.GetDetail(TestEnvironment.Chris, error.Id).Reason, "an error of somebody else");
         Assert.AreEqual(Reasons.FORBIDDEN, env.Errors.GetDetail(TestEnvironment.Dora, error.Id).Reason);
         Assert.AreEqual(Reasons.NOT_FOUND, env.Errors.GetDetail(TestEnvironment.Ben, Guid.NewGuid()).Reason);
 
         var hana = env.Errors.GetDetail(TestEnvironment.Hana, error.Id).Value!;
-        Assert.IsTrue(hana.AllowedActions.Contains(ErrorAction.Cancel), "a manager may cancel a report of somebody else");
+        Assert.IsFalse(hana.AllowedActions.Contains(ErrorAction.Cancel), "a manager does not cancel the report of somebody else");
     }
 
     [TestMethod]
-    public void UT_SEC_02_The_reporter_or_a_manager_cancels_and_only_while_the_error_is_new()
+    public void UT_SEC_02_Only_the_reporter_cancels_and_only_while_the_error_is_active_and_has_no_ticket()
     {
         var env = new TestEnvironment();
         var error = env.Submit(TestEnvironment.Anna);
 
         Assert.AreEqual(Reasons.NOT_REPORTER, env.Errors.Cancel(TestEnvironment.Chris, error.Id, error.Version, "x").Reason, "another reporter");
+        Assert.AreEqual(Reasons.NOT_REPORTER, env.Errors.Cancel(TestEnvironment.Ben, error.Id, error.Version, "x").Reason, "FEATURE-2026-007: a manager resolves, the reporter cancels");
         Assert.AreEqual(Reasons.FORBIDDEN, env.Errors.Cancel(TestEnvironment.Dora, error.Id, error.Version, "x").Reason, "no permission");
         Assert.IsTrue(env.Index.TryGet(error.Id, out var stored));
         Assert.AreEqual(ErrorStatus.New, stored.Status);
 
-        var byManager = env.Errors.Cancel(TestEnvironment.Ben, error.Id, error.Version, "Reported by mistake");
-        Assert.IsTrue(byManager.Successful, "a manager may cancel a report");
-        Assert.AreEqual(ErrorStatus.Cancelled, byManager.Value!.Status);
+        var byReporter = env.Errors.Cancel(TestEnvironment.Anna, error.Id, error.Version, null);
+        Assert.IsTrue(byReporter.Successful, byReporter.Reason);
+        Assert.AreEqual(ErrorStatus.Cancelled, byReporter.Value!.Status);
 
-        var acknowledged = env.Submit(TestEnvironment.Anna);
-        var handled = env.Errors.ChangeStatus(TestEnvironment.Gil, acknowledged.Id, "Acknowledge", acknowledged.Version, null).Value!;
-        Assert.IsFalse(env.Errors.Cancel(TestEnvironment.Ben, acknowledged.Id, handled.Version, "x").Successful, "only while nobody works on it");
+        var resolved = env.Submit(TestEnvironment.Anna);
+        var done = env.Errors.Resolve(TestEnvironment.Gil, resolved.Id, resolved.Version, null).Value!;
+        Assert.AreEqual(Reasons.INVALID_TRANSITION, env.Errors.Cancel(TestEnvironment.Anna, resolved.Id, done.Version, "x").Reason, "only while the error is active");
     }
+
 
     [TestMethod]
     public void UT_SEC_Permissions_come_from_users_and_from_groups()
@@ -222,16 +219,16 @@ public class SecurityTests
     {
         var env = new TestEnvironment();
         var fes = new FakeFesClient();
-        var client = new AuthorizingFesClient(fes, Guid.Parse(Constants.Tables.ERROR_LIST), userId => env.Permissions.HasPermission(userId, Constants.Permissions.MANAGE_ERRORS));
+        var client = new AuthorizingFesClient(fes, Guid.Parse(TABLE_ID), userId => env.Permissions.HasPermission(userId, Constants.Permissions.MANAGE_ERRORS));
         var received = new List<Guid>();
-        Assert.IsTrue(client.TryAddMessageHandler(Constants.Tables.ERROR_LIST, (in WsMessageContext<Session, Websocket> context) => received.Add(context.session.UserGuid)));
+        Assert.IsTrue(client.TryAddMessageHandler(TABLE_ID, (in WsMessageContext<Session, Websocket> context) => received.Add(context.session.UserGuid)));
 
-        var forBen = CreateTableContext(TestEnvironment.Ben, "funcRequestEntries", Constants.Tables.ERROR_LIST);
-        var forDora = CreateTableContext(TestEnvironment.Dora, "funcRequestEntries", Constants.Tables.ERROR_LIST);
-        var forAnna = CreateTableContext(TestEnvironment.Anna, "funcRequestCsv", Constants.Tables.ERROR_LIST);
-        fes.MessageHandlers[Constants.Tables.ERROR_LIST](forBen.Context);
-        fes.MessageHandlers[Constants.Tables.ERROR_LIST](forDora.Context);
-        fes.MessageHandlers[Constants.Tables.ERROR_LIST](forAnna.Context);
+        var forBen = CreateTableContext(TestEnvironment.Ben, "funcRequestEntries", TABLE_ID);
+        var forDora = CreateTableContext(TestEnvironment.Dora, "funcRequestEntries", TABLE_ID);
+        var forAnna = CreateTableContext(TestEnvironment.Anna, "funcRequestCsv", TABLE_ID);
+        fes.MessageHandlers[TABLE_ID](forBen.Context);
+        fes.MessageHandlers[TABLE_ID](forDora.Context);
+        fes.MessageHandlers[TABLE_ID](forAnna.Context);
 
         CollectionAssert.AreEqual(new[] { TestEnvironment.Ben }, received);
     }
@@ -241,13 +238,13 @@ public class SecurityTests
     {
         var env = new TestEnvironment();
         var fes = new FakeFesClient();
-        var client = new AuthorizingFesClient(fes, Guid.Parse(Constants.Tables.ERROR_LIST), userId => env.Permissions.HasPermission(userId, Constants.Permissions.MANAGE_ERRORS));
+        var client = new AuthorizingFesClient(fes, Guid.Parse(TABLE_ID), userId => env.Permissions.HasPermission(userId, Constants.Permissions.MANAGE_ERRORS));
         var received = 0;
         _ = client.TryAddMessageHandler("table", (in WsMessageContext<Session, Websocket> _) => received++);
 
         foreach (var function in new[] { "funcRequestEntries", "funcRequestCsv", "funcStopUpdates", "funcCancelQuery" })
         {
-            fes.MessageHandlers["table"](CreateTableContext(TestEnvironment.Dora, function, Constants.Tables.ERROR_LIST).Context);
+            fes.MessageHandlers["table"](CreateTableContext(TestEnvironment.Dora, function, TABLE_ID).Context);
         }
 
         Assert.AreEqual(0, received, "all four table functions are refused for dora");
@@ -262,11 +259,11 @@ public class SecurityTests
     {
         var env = new TestEnvironment();
         var fes = new FakeFesClient();
-        var client = new AuthorizingFesClient(fes, Guid.Parse(Constants.Tables.ERROR_LIST), userId => env.Permissions.HasPermission(userId, Constants.Permissions.MANAGE_ERRORS));
+        var client = new AuthorizingFesClient(fes, Guid.Parse(TABLE_ID), userId => env.Permissions.HasPermission(userId, Constants.Permissions.MANAGE_ERRORS));
         _ = client.TryAddMessageHandler("table", (in WsMessageContext<Session, Websocket> _) => { });
         _ = client.TryAddSessionRemovedHandler("table", (_, _) => { });
 
-        var ben = CreateTableContext(TestEnvironment.Ben, "funcRequestEntries", Constants.Tables.ERROR_LIST);
+        var ben = CreateTableContext(TestEnvironment.Ben, "funcRequestEntries", TABLE_ID);
         fes.MessageHandlers["table"](ben.Context);
 
         Assert.IsTrue(client.TrySendToWebsocket(ben.WebsocketId, new JArray()), "ben asked and has the permission");
@@ -280,7 +277,7 @@ public class SecurityTests
         env.Source.Grant(Constants.Permissions.MANAGE_ERRORS, TestEnvironment.Ben);
         Assert.IsFalse(client.TrySendToWebsocket(ben.WebsocketId, new JArray()), "after a loss the websocket has to ask again");
 
-        var again = CreateTableContext(TestEnvironment.Ben, "funcRequestEntries", Constants.Tables.ERROR_LIST);
+        var again = CreateTableContext(TestEnvironment.Ben, "funcRequestEntries", TABLE_ID);
         fes.MessageHandlers["table"](again.Context);
         Assert.IsTrue(client.TrySendToWebsocket(again.WebsocketId, new JArray()));
 

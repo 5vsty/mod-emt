@@ -12,7 +12,8 @@ public static class Reasons
     public const string FINAL_STATE = "FinalState";
     public const string CONFLICT = "Conflict";
     public const string NOT_REPORTER = "NotReporter";
-    public const string INVALID_ASSIGNEE = "InvalidAssignee";
+    /// <summary>The reporter cannot cancel an error that has a ticket (FEATURE-2026-007, FR-B8): the ticket is handled in the ticketing module.</summary>
+    public const string HAS_TICKET = "HasTicket";
     public const string ERROR_CODE_INACTIVE = "ErrorCodeInactive";
     public const string LOCATION_NOT_FOUND = "LocationNotFound";
     public const string CODE_EXISTS = "CodeExists";
@@ -42,6 +43,9 @@ public class OperationResult<T>
     public static OperationResult<T> Ok(T value) => new() { Value = value };
 
     public static OperationResult<T> Fail(string reason) => new() { Reason = reason };
+
+    /// <summary>A refusal that carries the current value, so the caller can show it (the reply of a refused change carries the current error).</summary>
+    public static OperationResult<T> Fail(string reason, T current) => new() { Reason = reason, Value = current };
 
     public static OperationResult<T> Invalid(List<ValidationError> errors) => new() { Reason = Reasons.VALIDATION_FAILED, ValidationErrors = errors };
 

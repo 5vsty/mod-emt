@@ -6,10 +6,9 @@ using System.Threading.Channels;
 namespace FSDEV.MOD.Emt.Emt_Server.Notifications;
 
 /// <summary>
-/// Creates the notifications of every change of an error, one for each person concerned (FR-24, FR-27, BR-44…BR-46), and moves them to the
-/// history: all earlier notifications of an error when it is closed, rejected or cancelled, a single one when its recipient presses "OK" (FR-25,
-/// BR-47). Re-opening a resolved error creates no new notification of the old kind (BR-17). The work runs one job at a time on its own thread, in
-/// the order of the changes, so a slow or missing Notifications module never delays a report and a failure never undoes a change (NFR-07).
+/// Creates the notification of a new error for each error manager (FR-24, FR-27, FEATURE-2026-007 FR-B2) and moves all notifications of an error to the history when the
+/// error ends (resolved, cancelled, closed, rejected; FR-B3). A notification stays active until then, also after its recipient has read it (no "OK" button). The work runs
+/// one job at a time on its own thread, in the order of the changes, so a slow or missing Notifications module never delays a report and a failure never undoes a change (NFR-07).
 /// </summary>
 public class NotificationObserver : IErrorObserver
 {
@@ -43,8 +42,8 @@ public class NotificationObserver : IErrorObserver
         {
             var snapshot = error.Clone();
             var messages = NotificationRecipients.Resolve(snapshot, changeType, HasPermission, GetManagers);
-            var archiveEarlier = changeType == ErrorChangeType.Updated && IsFinished(snapshot.Status) && snapshot.Events.Count > 0 && snapshot.Events[^1].EventType == ErrorEventTypes.STATUS_CHANGED;
-            if (messages.Count == 0 && !archiveEarlier)
+            var archiveAll = changeType == ErrorChangeType.Updated && ErrorLifecycle.IsEnded(snapshot.Status);
+            if (messages.Count == 0 && !archiveAll)
             {
                 return;
             }
@@ -52,8 +51,8 @@ public class NotificationObserver : IErrorObserver
             var actorName = changeType == ErrorChangeType.Created ? snapshot.ReporterName : snapshot.Events[^1].UserName;
             Enqueue(() =>
             {
-                // the notifications of this change are created after the old ones are moved: they stay until their recipient presses "OK"
-                if (archiveEarlier)
+                // the error ended: all its notifications go to the history
+                if (archiveAll)
                 {
                     ArchiveAll(snapshot.Id);
                 }
@@ -67,10 +66,27 @@ public class NotificationObserver : IErrorObserver
         }
     }
 
-    /// <summary>The recipient pressed "OK": the notification is already in the history, the error forgets it.</summary>
-    public void NotificationDismissed(Guid errorId, Guid notificationId) => Enqueue(() => Forget(errorId, notificationId.ToString()));
-
-    private static bool IsFinished(ErrorStatus status) => status is ErrorStatus.Closed or ErrorStatus.Rejected or ErrorStatus.Cancelled;
+    /// <summary>
+    /// Archives the notifications of every ended error that still has active ones: those whose archiving failed (the Notifications module was down when the error ended) and
+    /// those of errors that ended before this version. Called when the module is reachable at the start and then regularly; the work runs in the order of the other jobs.
+    /// </summary>
+    public void SweepEnded()
+    {
+        try
+        {
+            Enqueue(() =>
+            {
+                foreach (var errorId in Store.GetEndedWithNotifications())
+                {
+                    ArchiveAll(errorId);
+                }
+            });
+        }
+        catch (Exception exception)
+        {
+            Logging.Log(LogLevel.Error, exception, $"{LOG_PREFIX} The sweep of the notifications of ended errors failed");
+        }
+    }
 
     private void Enqueue(Action job)
     {
@@ -170,21 +186,5 @@ public class NotificationObserver : IErrorObserver
         }
 
         _ = Store.TrySetNotification(errorId, string.Join(SEPARATOR, remaining), remaining.Count == 0 ? ErrorRecord.NOTIFICATION_ARCHIVED : ErrorRecord.NOTIFICATION_ACTIVE);
-    }
-
-    private void Forget(Guid errorId, string notificationId)
-    {
-        if (!Store.TryGet(errorId, out var error))
-        {
-            return;
-        }
-
-        var ids = Parse(error.NotificationId);
-        if (!ids.Remove(notificationId))
-        {
-            return;
-        }
-
-        _ = Store.TrySetNotification(errorId, string.Join(SEPARATOR, ids), ids.Count == 0 ? ErrorRecord.NOTIFICATION_ARCHIVED : ErrorRecord.NOTIFICATION_ACTIVE);
     }
 }

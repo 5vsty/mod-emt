@@ -32,7 +32,6 @@ internal sealed class ReportFilterEnvironment
 
     public TestEnvironment Emt { get; } = new();
     public FakeWorkstationStore Store { get; } = new();
-    public ErrorListTable ErrorList { get; } = new();
     public WorkstationIndex Index { get; private set; } = null!;
     public WorkstationService Workstations { get; private set; } = null!;
     public Emt_Server.MessageHandler.MessageHandler Handler { get; private set; } = null!;
@@ -59,8 +58,6 @@ internal sealed class ReportFilterEnvironment
         Net = Emt.EnsureCode("NET-03", "Netzwerk weg", Severity.Error, true);
         Hall = Emt.EnsureCode("HALL-99", "Halle", Severity.Info, true);
 
-        Assert.IsTrue(ErrorList.Initialize(new FakeFesClient(), new Translations("none"), 1000));
-        Emt.Errors.AddObserver(ErrorList);
         Wire();
     }
 
@@ -119,10 +116,11 @@ internal sealed class ReportFilterEnvironment
         return result.Value!;
     }
 
-    public static List<string> CodesOf(ReportFormData form) => form.Codes.Select(code => code.Code).ToList();
+    /// <summary>The codes of the form without the "other" code, which every form has as its last one (FEATURE-2026-007).</summary>
+    public static List<string> CodesOf(ReportFormData form) => form.Codes.Where(code => !code.IsOther).Select(code => code.Code).ToList();
 
-    /// <summary>The codes every user got before FEATURE-2026-003 (the form without a scope).</summary>
-    public List<Guid> UnscopedIds() => Emt.Catalog.GetActiveForReport().Select(code => code.Id).ToList();
+    /// <summary>The codes of the form without a scope: the first MAX_REPORT_CODES active codes by code, and the "other" code last (FEATURE-2026-007).</summary>
+    public List<Guid> UnscopedIds() => Emt.Catalog.GetActiveForReport().Where(code => !code.IsOther).OrderBy(code => code.Code, StringComparer.Ordinal).Take(Constants.Limits.MAX_REPORT_CODES).Select(code => code.Id).Append(Other).ToList();
 
     public OperationResult<SubmitResult> Submit(Guid user, Guid code, Guid? clientRequestId = null) =>
         Emt.Errors.Submit(user, clientRequestId ?? Guid.NewGuid(), TestEnvironment.Hall1, code, "Test");
@@ -204,7 +202,7 @@ public class WorkstationReportFilterTests
         var env = CreateEnv(out _, out _);
 
         AssertLikeBefore(env, ReportFilterEnvironment.Chris);
-        CollectionAssert.Contains(ReportFilterEnvironment.CodesOf(env.Form(ReportFilterEnvironment.Chris)), Constants.Catalog.OTHER_CODE, "\"other\" stays while the setting is on");
+        Assert.IsTrue(env.Form(ReportFilterEnvironment.Chris).Codes[^1].IsOther, "\"other\" is the last code");
     }
 
     [TestMethod]
@@ -255,20 +253,21 @@ public class WorkstationReportFilterTests
     }
 
     [TestMethod]
-    public void UT_WRF_06_A_workstation_without_codes_gives_an_empty_scoped_form()
+    public void UT_WRF_06_A_workstation_without_codes_gives_a_scoped_form_with_the_other_code_only()
     {
         var env = CreateEnv(out _, out var wsB);
         _ = env.SetCodes(wsB);
 
         var form = env.Form(ReportFilterEnvironment.Ben);
 
-        Assert.AreEqual(0, form.Codes.Count);
+        Assert.AreEqual(0, ReportFilterEnvironment.CodesOf(form).Count);
+        Assert.IsTrue(form.Codes.Single().IsOther, "FEATURE-2026-007: \"other\" is always there");
         Assert.IsTrue(form.NoActiveCodes);
         Assert.IsTrue(form.WorkstationScoped);
     }
 
     [TestMethod]
-    public void UT_WRF_07_Deactivated_removed_and_other_codes_of_the_workstation_are_not_offered()
+    public void UT_WRF_07_Deactivated_and_removed_codes_of_the_workstation_are_not_offered_and_other_always_is()
     {
         var env = CreateEnv(out var wsA, out _);
         var removed = env.Emt.EnsureCode("TMP-01", "Temporary", Severity.Info, true);
@@ -280,12 +279,13 @@ public class WorkstationReportFilterTests
 
         CollectionAssert.AreEqual(new[] { "SCAN-01" }, ReportFilterEnvironment.CodesOf(form));
         Assert.IsTrue(form.WorkstationScoped);
-        Assert.AreEqual(Reasons.ERROR_CODE_NOT_ASSIGNED, env.Submit(ReportFilterEnvironment.Anna, ReportFilterEnvironment.Other).Reason, "\"other\" is never offered at a workstation");
+        Assert.IsTrue(form.Codes[^1].IsOther, "\"other\" is the last one, also at a workstation");
+        Assert.IsTrue(env.Submit(ReportFilterEnvironment.Anna, ReportFilterEnvironment.Other).Successful, "and it can be reported at a workstation");
 
         // WS-B only has NET-03, which is deactivated
         env.SetCodeActive(env.Net, false);
         var ben = env.Form(ReportFilterEnvironment.Ben);
-        Assert.AreEqual(0, ben.Codes.Count);
+        Assert.AreEqual(0, ReportFilterEnvironment.CodesOf(ben).Count);
         Assert.IsTrue(ben.NoActiveCodes);
         Assert.IsTrue(ben.WorkstationScoped);
     }
@@ -319,13 +319,79 @@ public class WorkstationReportFilterTests
         Assert.IsTrue(form["Successful"]!.Value<bool>());
         Assert.AreEqual(JTokenType.Boolean, form["WorkstationScoped"]!.Type);
         Assert.IsTrue(form["WorkstationScoped"]!.Value<bool>());
-        CollectionAssert.AreEqual(new[] { "PRN-02", "SCAN-01" }, form["ErrorCodes"]!.Select(code => code["Code"]!.Value<string>()).ToArray());
+        CollectionAssert.AreEqual(new[] { "PRN-02", "SCAN-01", Constants.Catalog.OTHER_CODE }, form["ErrorCodes"]!.Select(code => code["Code"]!.Value<string>()).ToArray(), "the codes of the workstation by code, and \"other\" last (FEATURE-2026-007)");
+        CollectionAssert.AreEqual(new[] { false, false, true }, form["ErrorCodes"]!.Select(code => code["IsOther"]!.Value<bool>()).ToArray());
+        Assert.AreEqual(Constants.Catalog.OTHER_CODE_ID, form["ErrorCodes"]![2]!["ErrorCodeId"]!.Value<string>());
 
         var chris = env.Send(ReportFilterEnvironment.Chris, ReportFilterEnvironment.FormRequest());
         Assert.AreEqual(JTokenType.Boolean, chris["WorkstationScoped"]!.Type, "always sent");
         Assert.IsFalse(chris["WorkstationScoped"]!.Value<bool>());
     }
 
+
+    [TestMethod]
+    public void UT_WRF_10b_A_workstation_with_more_than_8_codes_gets_the_first_8_by_code_and_other()
+    {
+        var env = CreateEnv(out var wsA, out _);
+        var ids = Enumerable.Range(1, 11).Select(number => env.Emt.EnsureCode($"K-{number:00}", $"Code {number}", Severity.Info, true)).ToArray();
+        _ = env.SetCodes(wsA, ids);
+
+        var form = env.Form(ReportFilterEnvironment.Anna);
+
+        CollectionAssert.AreEqual(Enumerable.Range(1, 8).Select(number => $"K-{number:00}").ToArray(), ReportFilterEnvironment.CodesOf(form));
+        Assert.AreEqual(9, form.Codes.Count);
+        Assert.IsTrue(form.Codes[^1].IsOther, "other is the ninth, last tile");
+        Assert.IsTrue(form.WorkstationScoped);
+        Assert.IsFalse(form.NoActiveCodes);
+        Assert.AreEqual(Reasons.ERROR_CODE_NOT_ASSIGNED, env.Submit(ReportFilterEnvironment.Anna, env.Scan).Reason, "a code that is not assigned to the workstation is still refused");
+    }
+
+    [TestMethod]
+    public void UT_WRF_10d_The_8_codes_are_picked_in_the_natural_order_of_the_page_E2_comes_before_E10()
+    {
+        // errorCodeGrid.ts sorts with localeCompare(numeric); an ordinal pick would give E1, E10, E11, E2 ... E6 and the page would show a different set
+        var env = CreateEnv(out var wsA, out _);
+        var ids = Enumerable.Range(1, 11).Select(number => env.Emt.EnsureCode($"E{number}", $"Code {number}", Severity.Info, true)).ToArray();
+        _ = env.SetCodes(wsA, ids);
+
+        var form = env.Form(ReportFilterEnvironment.Anna);
+
+        CollectionAssert.AreEqual(Enumerable.Range(1, 8).Select(number => $"E{number}").ToArray(), ReportFilterEnvironment.CodesOf(form));
+        Assert.IsTrue(form.Codes[^1].IsOther);
+
+        var withoutWorkstation = new ReportFilterEnvironment();
+        foreach (var number in Enumerable.Range(1, 11))
+        {
+            _ = withoutWorkstation.Emt.EnsureCode($"E{number}", $"Code {number}", Severity.Info, true);
+        }
+
+        CollectionAssert.AreEqual(Enumerable.Range(1, 8).Select(number => $"E{number}").ToArray(), ReportFilterEnvironment.CodesOf(withoutWorkstation.Form(ReportFilterEnvironment.Chris)));
+    }
+
+    [TestMethod]
+    public void UT_WRF_10e_The_natural_comparer_compares_numbers_as_numbers_and_ignores_case()
+    {
+        var sorted = new[] { "e10", "E2", "E1", "A-9", "a-10", "E01b" }.OrderBy(code => code, NaturalStringComparer.Instance).ToArray();
+
+        CollectionAssert.AreEqual(new[] { "A-9", "a-10", "E1", "E01b", "E2", "e10" }, sorted);
+    }
+
+    [TestMethod]
+    public void UT_WRF_10c_Without_the_workstation_feature_the_form_has_the_first_8_codes_by_code_and_other()
+    {
+        var env = new ReportFilterEnvironment();
+        foreach (var number in Enumerable.Range(1, 11))
+        {
+            _ = env.Emt.EnsureCode($"A-{number:00}", $"Code {number}", Severity.Info, true);
+        }
+
+        var form = env.Form(ReportFilterEnvironment.Chris);
+
+        Assert.IsFalse(form.WorkstationScoped);
+        CollectionAssert.AreEqual(Enumerable.Range(1, 8).Select(number => $"A-{number:00}").ToArray(), ReportFilterEnvironment.CodesOf(form));
+        Assert.IsTrue(form.Codes[^1].IsOther);
+        Assert.AreEqual(9, form.Codes.Count);
+    }
     [TestMethod]
     public void UT_WRF_10_A_changed_assignment_shows_at_the_next_load()
     {
@@ -339,7 +405,7 @@ public class WorkstationReportFilterTests
         CollectionAssert.AreEqual(new[] { "SCAN-01" }, ReportFilterEnvironment.CodesOf(env.Form(ReportFilterEnvironment.Anna)));
 
         env.SetCodeActive(env.Scan, false);
-        Assert.AreEqual(0, env.Form(ReportFilterEnvironment.Anna).Codes.Count);
+        Assert.AreEqual(0, ReportFilterEnvironment.CodesOf(env.Form(ReportFilterEnvironment.Anna)).Count);
         env.SetCodeActive(env.Scan, true);
         CollectionAssert.AreEqual(new[] { "SCAN-01" }, ReportFilterEnvironment.CodesOf(env.Form(ReportFilterEnvironment.Anna)), "an assigned code activated again is back");
     }
@@ -387,7 +453,7 @@ public class WorkstationReportFilterTests
         var json = error.ToSummaryJson(true);
         CollectionAssert.AreEquivalent(expected.ToSummaryJson(true).Properties().Select(property => property.Name).ToList(), json.Properties().Select(property => property.Name).ToList(), "the same fields");
         Assert.AreEqual(1, env.Emt.Observer.Changes.Count(change => change.Error.Id == error.Id && change.Type == ErrorChangeType.Created), "the observers (notifications) are told as before");
-        Assert.IsTrue(env.ErrorList.ContainsRow(error.Id));
+        Assert.IsTrue(env.Emt.Index.TryGet(error.Id, out _));
 
         // removed from the workstation afterwards: resending the same request still returns the error it created
         _ = env.SetCodes(wsA, env.Prn);
@@ -403,17 +469,14 @@ public class WorkstationReportFilterTests
     {
         var env = CreateEnv(out var wsA, out _);
         var error = env.Submit(ReportFilterEnvironment.Anna, env.Prn).Value!.Error;
-        var acknowledged = env.Emt.Errors.ChangeStatus(ReportFilterEnvironment.Lars, error.Id, "Acknowledge", error.Version, null);
-        Assert.IsTrue(acknowledged.Successful, acknowledged.Reason);
 
         _ = env.SetCodes(wsA, env.Scan);
 
         Assert.IsTrue(env.Emt.Index.TryGet(error.Id, out var stored));
-        Assert.AreEqual(ErrorStatus.Acknowledged, stored.Status);
-        Assert.IsTrue(env.ErrorList.ContainsRow(error.Id));
+        Assert.AreEqual(ErrorStatus.New, stored.Status);
         Assert.IsTrue(env.Emt.Errors.GetMyErrors(ReportFilterEnvironment.Anna).Value!.Any(mine => mine.Id == error.Id));
-        var started = env.Emt.Errors.ChangeStatus(ReportFilterEnvironment.Lars, error.Id, "StartProgress", acknowledged.Value!.Version, null);
-        Assert.IsTrue(started.Successful, started.Reason);
+        var resolved = env.Emt.Errors.Resolve(ReportFilterEnvironment.Lars, error.Id, error.Version, null);
+        Assert.IsTrue(resolved.Successful, resolved.Reason);
     }
 
     [TestMethod]
@@ -429,7 +492,7 @@ public class WorkstationReportFilterTests
         var ofLars = env.Submit(ReportFilterEnvironment.Lars, env.Net).Value!.Error;
         foreach (var error in new[] { ofChris, ofAnna, ofLars })
         {
-            Assert.IsTrue(env.ErrorList.ContainsRow(error.Id), "the error list does not depend on the user");
+            Assert.IsTrue(env.Emt.Index.TryGet(error.Id, out _), "the managers see every error, whoever reported it");
             Assert.IsTrue(env.Emt.Errors.GetDetail(ReportFilterEnvironment.Lars, error.Id).Successful);
         }
     }
@@ -463,7 +526,7 @@ public class WorkstationReportFilterTests
 
         // handling errors is not affected
         Assert.IsTrue(env.Emt.Errors.GetDetail(ReportFilterEnvironment.Lars, existing.Id).Successful);
-        Assert.IsTrue(env.Emt.Errors.ChangeStatus(ReportFilterEnvironment.Lars, existing.Id, "Acknowledge", existing.Version, null).Successful);
+        Assert.IsTrue(env.Emt.Errors.Resolve(ReportFilterEnvironment.Lars, existing.Id, existing.Version, null).Successful);
     }
 
     [TestMethod]
@@ -482,7 +545,7 @@ public class WorkstationReportFilterTests
         var first = env.Send(ReportFilterEnvironment.Anna, ReportFilterEnvironment.FormRequest());
         var second = env.Send(ReportFilterEnvironment.Anna, ReportFilterEnvironment.FormRequest());
         Assert.IsTrue(JToken.DeepEquals(first["ErrorCodes"], second["ErrorCodes"]));
-        Assert.AreEqual(2, ((JArray)first["ErrorCodes"]!).Count);
+        Assert.AreEqual(3, ((JArray)first["ErrorCodes"]!).Count, "two codes and \"other\"");
     }
 
     [TestMethod]
@@ -518,7 +581,7 @@ public class WorkstationReportFilterTests
             var stopwatch = Stopwatch.StartNew();
             var form = env.Form(user);
             stopwatch.Stop();
-            Assert.AreEqual(20, form.Codes.Count);
+            Assert.AreEqual(Constants.Limits.MAX_REPORT_CODES + 1, form.Codes.Count, "the first codes by code and \"other\"");
             Assert.IsTrue(form.WorkstationScoped);
             slowest = stopwatch.Elapsed > slowest ? stopwatch.Elapsed : slowest;
         }

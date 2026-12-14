@@ -47,8 +47,6 @@ internal static class ErrorRecordIlpMapper
         public const string NOTIFICATION_STATE = "NotificationState";
         public const string TICKET_GUID = "TicketGuid";
         public const string TICKET_NUMBER = "TicketNumber";
-        public const string TICKET_STATUS = "TicketStatus";
-        public const string TICKET_ASSIGNEE_USER_ID = "TicketAssigneeUserId";
         public const string VERSION = "Version";
         public const string EVENTS = "Events";
     }
@@ -105,11 +103,6 @@ internal static class ErrorRecordIlpMapper
         SetIfChanged(state, Keys.NOTIFICATION_STATE, new StringState(record.NotificationState));
         SetIfChanged(state, Keys.TICKET_GUID, new StringState(record.TicketGuid?.ToString() ?? string.Empty));
         SetIfChanged(state, Keys.TICKET_NUMBER, new StringState(record.TicketNumber));
-        SetIfChanged(state, Keys.TICKET_STATUS, new StringState(record.TicketStatus));
-        if (record.TicketAssigneeKnown)
-        {
-            SetIfChanged(state, Keys.TICKET_ASSIGNEE_USER_ID, new StringState(record.TicketAssigneeUserId?.ToString() ?? string.Empty));
-        }
 
         SetIfChanged(state, Keys.VERSION, new IntState(record.Version));
         SetIfChanged(state, Keys.EVENTS, new StringState(ErrorRecord.SerializeEvents(record.Events)));
@@ -169,12 +162,9 @@ internal static class ErrorRecordIlpMapper
         _ = dict.TryGetString(Keys.WORKSTATION_NAME, out var workstationName, logErrors: false);
         Guid? workstationId = Guid.TryParse(workstationIdText, out var parsedWorkstationId) && parsedWorkstationId != Guid.Empty ? parsedWorkstationId : null;
 
-        // errors saved before the ticketing link existed have no ticket
+        // errors saved before the ticketing link existed have no ticket; the TicketStatus / TicketAssigneeUserId keys of FEATURE-2026-003 are not read any more (FEATURE-2026-007: the status of a ticket is read from the ticketing module)
         _ = dict.TryGetString(Keys.TICKET_GUID, out var ticketGuidText, logErrors: false);
         _ = dict.TryGetString(Keys.TICKET_NUMBER, out var ticketNumber, logErrors: false);
-        _ = dict.TryGetString(Keys.TICKET_STATUS, out var ticketStatus, logErrors: false);
-        var ticketAssigneeKnown = dict.TryGetString(Keys.TICKET_ASSIGNEE_USER_ID, out var ticketAssigneeText, logErrors: false);
-        Guid? ticketAssignee = Guid.TryParse(ticketAssigneeText, out var parsedTicketAssignee) && parsedTicketAssignee != Guid.Empty ? parsedTicketAssignee : null;
         Guid? ticketGuid = Guid.TryParse(ticketGuidText, out var parsedTicketGuid) && parsedTicketGuid != Guid.Empty ? parsedTicketGuid : null;
 
         allPresent &= dict.TryGetString(Keys.NOTIFICATION_ID, out var notificationId);
@@ -248,9 +238,6 @@ internal static class ErrorRecordIlpMapper
             NotificationState = notificationState,
             TicketGuid = ticketGuid,
             TicketNumber = ticketNumber ?? string.Empty,
-            TicketStatus = ticketStatus ?? string.Empty,
-            TicketAssigneeKnown = ticketAssigneeKnown,
-            TicketAssigneeUserId = ticketAssignee,
             Version = version,
             Events = events,
         };

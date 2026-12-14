@@ -207,7 +207,7 @@ public class ErrorServiceTests
     {
         var env = new TestEnvironment();
         var first = env.Submit(TestEnvironment.Anna);
-        _ = env.Errors.ChangeStatus(TestEnvironment.Ben, first.Id, "Acknowledge", first.Version, null);
+        _ = env.SetLegacyStatus(first, ErrorStatus.Acknowledged);
 
         var second = env.Submit(TestEnvironment.Chris);
 
@@ -274,13 +274,15 @@ public class ErrorServiceTests
     }
 
     [TestMethod]
-    public void UT_VAL_01_Location_and_code_are_required()
+    public void UT_VAL_01_The_code_is_required_and_the_location_is_optional()
     {
         var env = new TestEnvironment();
 
+        // FEATURE-2026-007 (OQ-A8): the operator page sends no location
         var noLocation = env.Errors.Submit(TestEnvironment.Anna, Guid.NewGuid(), null, env.ScanCode, "x");
-        Assert.AreEqual(Reasons.VALIDATION_FAILED, noLocation.Reason);
-        Assert.IsTrue(noLocation.ValidationErrors.Any(e => e.Field == "LocationId" && e.MessageKey == ValidationKeys.REQUIRED));
+        Assert.IsTrue(noLocation.Successful, noLocation.Reason);
+        Assert.AreEqual(string.Empty, noLocation.Value!.Error.LocationId);
+        Assert.AreEqual(string.Empty, noLocation.Value.Error.LocationPath);
 
         var noCode = env.Errors.Submit(TestEnvironment.Anna, Guid.NewGuid(), TestEnvironment.Hall1, Guid.Empty, "x");
         Assert.IsTrue(noCode.ValidationErrors.Any(e => e.Field == "ErrorCodeId"));
@@ -289,22 +291,26 @@ public class ErrorServiceTests
         Assert.AreEqual(Reasons.VALIDATION_FAILED, unknownCode.Reason);
 
         var unknownLocation = env.Errors.Submit(TestEnvironment.Anna, Guid.NewGuid(), Guid.NewGuid().ToString(), env.ScanCode, "x");
-        Assert.AreEqual(Reasons.LOCATION_NOT_FOUND, unknownLocation.Reason);
+        Assert.IsTrue(unknownLocation.Successful, "a LocationId that is not valid is ignored");
+        Assert.AreEqual(string.Empty, unknownLocation.Value!.Error.LocationId);
 
         var good = env.Errors.Submit(TestEnvironment.Anna, Guid.NewGuid(), TestEnvironment.Hall2, env.ScanCode, "x");
         Assert.AreEqual("Hall 2 / Versand", good.Value!.Error.LocationPath);
-        Assert.AreEqual(1, env.Index.Count, "only the valid report created an error");
+        Assert.AreEqual(3, env.Index.Count, "the reports without code or with an unknown code created no error");
     }
 
     [TestMethod]
-    public void UT_VAL_02_The_other_code_and_too_long_texts_need_valid_descriptions()
+    public void UT_VAL_02_The_other_code_needs_no_description_and_too_long_texts_are_refused()
     {
         var env = new TestEnvironment();
         var other = Guid.Parse(Constants.Catalog.OTHER_CODE_ID);
 
+        // FEATURE-2026-007 (FR-A7): the other code is reported with one touch, without a description
         var emptyDescription = env.Errors.Submit(TestEnvironment.Anna, Guid.NewGuid(), TestEnvironment.Hall1, other, "  ");
-        Assert.AreEqual(Reasons.VALIDATION_FAILED, emptyDescription.Reason);
-        Assert.IsTrue(emptyDescription.ValidationErrors.Any(e => e.Field == "Description" && e.MessageKey == ValidationKeys.REQUIRED));
+        Assert.IsTrue(emptyDescription.Successful, emptyDescription.Reason);
+        Assert.AreEqual(string.Empty, emptyDescription.Value!.Error.Description);
+        var nullDescription = env.Errors.Submit(TestEnvironment.Anna, Guid.NewGuid(), TestEnvironment.Hall1, other, null);
+        Assert.IsTrue(nullDescription.Successful, nullDescription.Reason);
 
         var withDescription = env.Errors.Submit(TestEnvironment.Anna, Guid.NewGuid(), TestEnvironment.Hall1, other, "Something broke");
         Assert.IsTrue(withDescription.Successful, withDescription.Reason);
@@ -328,12 +334,13 @@ public class ErrorServiceTests
         CollectionAssert.Contains(codes, "GEN-01");
         CollectionAssert.Contains(codes, Constants.Catalog.OTHER_CODE);
         CollectionAssert.DoesNotContain(codes, "GEN-02");
-        Assert.AreEqual(2, form.Locations.Count);
+        Assert.AreEqual(0, form.Locations.Count, "FEATURE-2026-007: the form asks no location");
+        Assert.IsFalse(form.LocationEnabled);
         Assert.IsFalse(form.NoActiveCodes);
     }
 
     [TestMethod]
-    public void UT_REP_02_Without_active_codes_the_form_says_so_and_the_other_code_can_be_switched_off()
+    public void UT_REP_02_Without_active_codes_the_form_has_the_other_code_only_also_when_the_other_code_is_switched_off()
     {
         var env = new TestEnvironment();
         foreach (var code in env.Catalog.GetAll().Where(c => !c.IsOther && c.Active))
@@ -344,14 +351,51 @@ public class ErrorServiceTests
         var withOther = env.Errors.GetReportFormData(TestEnvironment.Anna).Value!;
         Assert.AreEqual(1, withOther.Codes.Count);
         Assert.IsTrue(withOther.Codes[0].IsOther);
-        Assert.IsFalse(withOther.NoActiveCodes);
+        Assert.IsTrue(withOther.NoActiveCodes, "nothing but the other code");
 
         var settings = env.Settings.Current;
         _ = env.Admin.SaveSettings(TestEnvironment.Fay, settings.RetentionDays, false, settings.Version);
 
+        // FEATURE-2026-007 (FR-A7): the switch of the settings does not change the operator page; the other code is always offered and can always be reported
         var withoutOther = env.Errors.GetReportFormData(TestEnvironment.Anna).Value!;
-        Assert.AreEqual(0, withoutOther.Codes.Count);
-        Assert.IsTrue(withoutOther.NoActiveCodes);
+        Assert.AreEqual(1, withoutOther.Codes.Count);
+        Assert.IsTrue(withoutOther.Codes[0].IsOther);
+        Assert.AreEqual(Constants.Catalog.OTHER_CODE_ID, withoutOther.Codes[0].Id.ToString());
+        Assert.IsTrue(env.Errors.Submit(TestEnvironment.Anna, Guid.NewGuid(), TestEnvironment.Hall1, withoutOther.Codes[0].Id, null).Successful);
+    }
+
+    [TestMethod]
+    public void UT_REP_03_The_form_has_at_most_8_codes_by_code_and_the_other_code_last_for_every_user_without_workstation()
+    {
+        var env = new TestEnvironment();
+        foreach (var number in Enumerable.Range(1, 12))
+        {
+            _ = env.EnsureCode($"Z-{number:00}", $"Code {number}", Severity.Info, true);
+        }
+
+        var form = env.Errors.GetReportFormData(TestEnvironment.Anna).Value!;
+
+        Assert.AreEqual(Constants.Limits.MAX_REPORT_CODES + 1, form.Codes.Count);
+        var regular = form.Codes.Take(Constants.Limits.MAX_REPORT_CODES).Select(c => c.Code).ToList();
+        CollectionAssert.AreEqual(regular.OrderBy(code => code, StringComparer.Ordinal).ToList(), regular, "sorted by code, ordinal");
+        Assert.IsTrue(form.Codes[^1].IsOther, "other is last");
+        Assert.AreEqual(1, form.Codes.Count(c => c.IsOther));
+        Assert.AreEqual("GEN-01", regular[0], "the first codes by code are offered, the later ones are not");
+        CollectionAssert.DoesNotContain(regular, "Z-12");
+        Assert.IsFalse(form.NoActiveCodes);
+    }
+
+    [TestMethod]
+    public void UT_REP_04_The_other_code_is_reported_without_a_description_and_the_error_keeps_the_code_of_other()
+    {
+        var env = new TestEnvironment();
+        var other = Guid.Parse(Constants.Catalog.OTHER_CODE_ID);
+
+        var result = env.Errors.Submit(TestEnvironment.Anna, Guid.NewGuid(), TestEnvironment.Hall1, other, string.Empty);
+
+        Assert.IsTrue(result.Successful, result.Reason);
+        Assert.AreEqual(Constants.Catalog.OTHER_CODE, result.Value!.Error.ErrorCode);
+        Assert.AreEqual(ErrorStatus.New, result.Value.Error.Status);
     }
 
     [TestMethod]
@@ -392,8 +436,10 @@ public class ErrorServiceTests
         Assert.AreEqual(error.Id.ToString(), (string?)push[Constants.Frontend.Push.ERROR_CHANGED]);
         Assert.AreEqual("Created", (string?)push["ChangeType"]);
         Assert.AreEqual("EMT-000001", (string?)push["Error"]!["ErrorNumber"]);
+        Assert.AreEqual("REPORTED", (string?)push["Error"]!["ButtonState"], "the push carries the button state for the operator page");
+        Assert.AreEqual(string.Empty, (string?)push["Error"]!["TicketStatus"]);
 
-        _ = env.Errors.ChangeStatus(TestEnvironment.Ben, error.Id, "Acknowledge", error.Version, null);
+        _ = env.Errors.Resolve(TestEnvironment.Ben, error.Id, error.Version, null);
         Assert.AreEqual("Updated", (string?)((Newtonsoft.Json.Linq.JObject)env.Sender.Sent.Last().Message[0])["ChangeType"]);
     }
 
@@ -405,7 +451,7 @@ public class ErrorServiceTests
         env.Sender.Sent.Clear();
         env.Source.Revoke(Constants.Permissions.REPORT_ERRORS, TestEnvironment.Anna);
 
-        _ = env.Errors.ChangeStatus(TestEnvironment.Ben, error.Id, "Acknowledge", error.Version, null);
+        _ = env.Errors.Resolve(TestEnvironment.Ben, error.Id, error.Version, null);
 
         CollectionAssert.DoesNotContain(env.Sender.Sent.Single().Users.ToArray(), TestEnvironment.Anna);
     }

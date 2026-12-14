@@ -74,8 +74,11 @@ public class ErrorRecord
     public long LastChangedAt { get; set; }
     public string LastChangedByName { get; set; } = string.Empty;
 
-    /// <summary>0 as long as the error is not in a final status.</summary>
+    /// <summary>0 as long as the error is not ended (resolved, cancelled, closed, rejected).</summary>
     public long FinalizedAt { get; set; }
+
+    /// <summary>When the error ended: <see cref="FinalizedAt"/>, or for an error that was resolved before FEATURE-2026-007 (it has none) the time of its last change.</summary>
+    public long GetEndedAt() => FinalizedAt > 0 ? FinalizedAt : LastChangedAt;
 
     /// <summary>
     /// 0 = the reporter sees the error in the own lists. Set when the reporter dismisses all own errors ("Alle Meldungen quittieren"): the error
@@ -87,16 +90,15 @@ public class ErrorRecord
     public string NotificationId { get; set; } = string.Empty;
     public string NotificationState { get; set; } = NOTIFICATION_NONE;
 
-    /// <summary>The ticket of the ticketing module that handles the error: its id, number and last known status. Empty as long as there is none.</summary>
+    /// <summary>The ticket of the ticketing module that handles the error: its id and number (the link). Empty as long as there is none. The status of the ticket is not stored, it is read from the ticketing module.</summary>
     public Guid? TicketGuid { get; set; }
     public string TicketNumber { get; set; } = string.Empty;
-    public string TicketStatus { get; set; } = string.Empty;
-    /// <summary>The assignee the ticket had when it was last read (what EMT sees of the ticket, apart from what a manager set in EMT); only meaningful when <see cref="TicketAssigneeKnown"/>. Errors saved before this field have none known.</summary>
-    public Guid? TicketAssigneeUserId { get; set; }
-    public bool TicketAssigneeKnown { get; set; }
 
     public int Version { get; set; }
     public List<ErrorEvent> Events { get; set; } = [];
+
+    /// <summary>The status of the ticket of the error, read through <paramref name="lookup"/> (ticket id → status as the ticketing module has it; empty when it is not known). Empty without a ticket.</summary>
+    public string GetTicketStatus(Func<Guid, string>? lookup) => TicketGuid is Guid ticketGuid && lookup is not null ? lookup(ticketGuid) : string.Empty;
 
     public ErrorRecord Clone()
     {
@@ -159,9 +161,10 @@ public class ErrorRecord
     }
 
     /// <summary>
-    /// The ErrorSummary of the contract (07 §2.2). The description is only part of the detail view.
+    /// The ErrorSummary of the contract (07 §2.2). The description is only part of the detail view. <paramref name="ticketStatus"/> is the status of the ticket as the
+    /// ticketing module has it now (see <see cref="GetTicketStatus"/>); it also decides on the ButtonState.
     /// </summary>
-    public JObject ToSummaryJson(bool includeDescription = false)
+    public JObject ToSummaryJson(bool includeDescription = false, string ticketStatus = "")
     {
         var json = new JObject
         {
@@ -188,7 +191,8 @@ public class ErrorRecord
             ["FinalizedAt"] = FinalizedAt,
             ["TicketId"] = TicketGuid is null ? string.Empty : TicketGuid.ToString(),
             ["TicketNumber"] = TicketNumber,
-            ["TicketStatus"] = TicketStatus,
+            ["TicketStatus"] = ticketStatus,
+            ["ButtonState"] = ErrorLifecycle.GetButtonState(Status, TicketGuid is not null, ticketStatus),
             ["Version"] = Version,
         };
 

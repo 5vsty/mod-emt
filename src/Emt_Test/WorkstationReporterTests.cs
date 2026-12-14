@@ -109,15 +109,31 @@ public class WorkstationReporterTests
     }
 
     [TestMethod]
-    public void UT_WSR_06_The_form_of_a_user_at_no_workstation_is_as_before()
+    public void UT_WSR_06_The_form_of_a_user_at_no_workstation_has_no_locations_either()
     {
         var env = CreateEnv(out _);
 
         var form = env.Form(ReportFilterEnvironment.Chris);
 
         Assert.IsNull(form.Workstation, "AC-03");
-        Assert.IsTrue(form.LocationEnabled);
-        Assert.AreEqual(2, form.Locations.Count);
+        // FEATURE-2026-007 (OQ-A8, FR-A6): scope All, the form asks no location
+        Assert.IsFalse(form.LocationEnabled);
+        Assert.AreEqual(0, form.Locations.Count);
+    }
+
+    [TestMethod]
+    public void UT_WSR_06b_A_user_at_no_workstation_reports_without_a_location_id_while_the_location_switch_is_on()
+    {
+        var env = CreateEnv(out _);
+        var calls = env.Emt.LocationSource.Calls;
+
+        var result = env.Emt.Errors.Submit(ReportFilterEnvironment.Chris, Guid.NewGuid(), null, env.Scan, "x");
+
+        Assert.IsTrue(result.Successful, result.Reason);
+        Assert.IsNull(result.Value!.Error.WorkstationId);
+        Assert.AreEqual(string.Empty, result.Value.Error.LocationId);
+        Assert.AreEqual(string.Empty, result.Value.Error.LocationPath);
+        Assert.AreEqual(calls, env.Emt.LocationSource.Calls, "the structure is not read");
     }
 
     [TestMethod]
@@ -137,8 +153,8 @@ public class WorkstationReporterTests
 
         var chris = env.Send(ReportFilterEnvironment.Chris, ReportFilterEnvironment.FormRequest());
         Assert.AreEqual(JTokenType.Null, chris["Workstation"]!.Type, "the key is always sent");
-        Assert.IsTrue(chris["LocationEnabled"]!.Value<bool>());
-        Assert.AreEqual(2, ((JArray)chris["Locations"]!).Count);
+        Assert.IsFalse(chris["LocationEnabled"]!.Value<bool>());
+        Assert.AreEqual(0, ((JArray)chris["Locations"]!).Count);
     }
 
     // ---- report (B3) ----
@@ -177,7 +193,7 @@ public class WorkstationReporterTests
     }
 
     [TestMethod]
-    public void UT_WSR_10_A_workstation_removed_between_form_and_report_gives_the_location_id_required_failure()
+    public void UT_WSR_10_A_workstation_removed_between_form_and_report_gives_an_error_without_workstation_and_without_location()
     {
         var env = CreateEnv(out var wsA);
         Assert.IsNotNull(env.Form(ReportFilterEnvironment.Anna).Workstation);
@@ -185,11 +201,14 @@ public class WorkstationReporterTests
 
         var result = env.Emt.Errors.Submit(ReportFilterEnvironment.Anna, Guid.NewGuid(), null, env.Scan, "x");
 
-        Assert.IsFalse(result.Successful, "AC-05 / BR-05");
-        Assert.IsTrue(result.ValidationErrors.Any(error => error.Field == "LocationId" && error.MessageKey == ValidationKeys.REQUIRED));
-        Assert.AreEqual(0, env.Emt.Index.Count, "no error created");
+        // FEATURE-2026-007 (OQ-A8): no LocationId is needed any more, the user is in scope All now
+        Assert.IsTrue(result.Successful, result.Reason);
+        Assert.IsNull(result.Value!.Error.WorkstationId);
+        Assert.AreEqual(string.Empty, result.Value.Error.LocationId);
+        Assert.AreEqual(string.Empty, result.Value.Error.LocationPath);
+        Assert.AreEqual(1, env.Emt.Index.Count);
 
-        // sent again after the location was chosen: an error without workstation
+        // a LocationId that is still sent and valid is used
         var again = env.Submit(ReportFilterEnvironment.Anna, env.Scan);
         Assert.IsTrue(again.Successful, again.Reason);
         Assert.IsNull(again.Value!.Error.WorkstationId);
@@ -322,7 +341,7 @@ public class WorkstationReporterTests
         Assert.AreEqual(string.Empty, parsed.WorkstationName);
         var json = parsed.ToSummaryJson();
         Assert.AreEqual(string.Empty, json["WorkstationId"]!.Value<string>());
-        Assert.AreEqual("Hall 2 / OG", ErrorListTable.ToRow(parsed)[ErrorListTable.WORKSTATION], "an old error shows its place");
+        Assert.AreEqual("Hall 2 / OG", MyErrorsTables.ToRow(parsed)[MyErrorsTables.WORKSTATION], "an old error shows its place");
     }
 
     [TestMethod]
@@ -345,16 +364,16 @@ public class WorkstationReporterTests
     [TestMethod]
     public void UT_WSR_18_The_error_list_workstation_column_shows_the_name_else_the_code_else_the_place()
     {
-        Assert.IsTrue(ErrorListTable.GetColumns().Any(column => column.Name == "Workstation"));
+        Assert.IsTrue(MyErrorsTables.GetColumns().Any(column => column.Name == "Workstation"));
 
-        Assert.AreEqual("Packing 1", ErrorListTable.ToRow(CreateRecord(Guid.NewGuid()))["Workstation"], "AC-02 (one column, the name)");
+        Assert.AreEqual("Packing 1", MyErrorsTables.ToRow(CreateRecord(Guid.NewGuid()))["Workstation"], "AC-02 (one column, the name)");
         var noName = CreateRecord(Guid.NewGuid());
         noName.WorkstationName = string.Empty;
-        Assert.AreEqual("WS-01", ErrorListTable.ToRow(noName)["Workstation"], "just the code without a name");
-        Assert.AreEqual("Hall 2 / OG", ErrorListTable.ToRow(CreateRecord(null))["Workstation"], "AC-03: without workstation the place");
+        Assert.AreEqual("WS-01", MyErrorsTables.ToRow(noName)["Workstation"], "just the code without a name");
+        Assert.AreEqual("Hall 2 / OG", MyErrorsTables.ToRow(CreateRecord(null))["Workstation"], "AC-03: without workstation the place");
         var nothing = CreateRecord(null);
         nothing.LocationPath = string.Empty;
-        Assert.AreEqual("-", ErrorListTable.ToRow(nothing)["Workstation"], "the dash of the other columns");
+        Assert.AreEqual("-", MyErrorsTables.ToRow(nothing)["Workstation"], "the dash of the other columns");
     }
 
     // ---- notification (B6) ----

@@ -1,13 +1,13 @@
-using FSDEV.ILP.Intralogistikplattform.SystemState.States.PrimitiveStates;
 using FSDEV.MOD.Emt.Emt.Domain;
 using FSDEV.MOD.Emt.Emt_Server.Errors;
-using FSDEV.MOD.Emt.Emt_Server.Notifications;
-using FSDEV.MOD.Emt.Emt_Server.Storage;
 using FSDEV.MOD.Emt.Emt_Server.Tickets;
 
 namespace FSDEV.MOD.Emt.Emt_Test;
 
-/// <summary>FEATURE-2026-003: archived tickets are applied, and an error whose ticket is gone from the ticketing module (it deletes archived tickets) is resolved.</summary>
+/// <summary>
+/// FEATURE-2026-003 / 007: archived tickets are applied, and an error whose ticket is gone from the ticketing module (it deletes archived tickets) is resolved. Since FEATURE-2026-007
+/// the status of the error does not follow the ticket on the way (no NEW -> ACKNOWLEDGED -> IN_PROGRESS); only Done and gone resolve it.
+/// </summary>
 [TestClass]
 public class TicketGoneTests
 {
@@ -44,21 +44,19 @@ public class TicketGoneTests
     }
 
     [TestMethod]
-    [DataRow(TicketStatuses.OPEN, false, ErrorStatus.New)]
-    [DataRow(TicketStatuses.OPEN, true, ErrorStatus.Acknowledged)]
-    [DataRow(TicketStatuses.IN_PROGRESS, true, ErrorStatus.InProgress)]
-    [DataRow(TicketStatuses.DONE, true, ErrorStatus.Resolved)]
-    [DataRow("Unknown", true, ErrorStatus.New)]
-    public void UT_TCK_01_The_error_follows_the_ticket_per_case(string ticketStatus, bool hasAssignee, ErrorStatus expected)
+    [DataRow(TicketStatuses.OPEN, ErrorStatus.New)]
+    [DataRow(TicketStatuses.IN_PROGRESS, ErrorStatus.New)]
+    [DataRow(TicketStatuses.DONE, ErrorStatus.Resolved)]
+    [DataRow("Unknown", ErrorStatus.New)]
+    public void UT_TCK_01_Only_a_done_ticket_changes_the_status_of_the_error(string ticketStatus, ErrorStatus expected)
     {
         var env = new TestEnvironment();
         var error = env.Submit();
 
-        _ = env.Errors.ApplyTicket(error.Id, Ticket(ticketStatus, hasAssignee ? TestEnvironment.Ben : null));
+        _ = env.Errors.ApplyTicket(error.Id, Ticket(ticketStatus, TestEnvironment.Ben));
 
         Assert.IsTrue(env.Index.TryGet(error.Id, out var stored));
         Assert.AreEqual(expected, stored.Status);
-        Assert.AreEqual(ticketStatus, stored.TicketStatus);
         Assert.AreEqual(TicketGuid, stored.TicketGuid);
     }
 
@@ -76,7 +74,7 @@ public class TicketGoneTests
     }
 
     [TestMethod]
-    public void UT_TCK_03_The_status_never_goes_back_even_for_an_archived_ticket()
+    public void UT_TCK_03_An_archived_ticket_that_is_not_done_does_not_resolve_the_error()
     {
         var env = new TestEnvironment();
         var error = env.Submit();
@@ -85,7 +83,7 @@ public class TicketGoneTests
         _ = env.Errors.ApplyTicket(error.Id, Ticket(TicketStatuses.OPEN, TestEnvironment.Ben, archived: true));
 
         Assert.IsTrue(env.Index.TryGet(error.Id, out var stored));
-        Assert.AreEqual(ErrorStatus.InProgress, stored.Status);
+        Assert.AreEqual(ErrorStatus.New, stored.Status);
     }
 
     [TestMethod]
@@ -98,7 +96,7 @@ public class TicketGoneTests
 
         Assert.IsTrue(env.Index.TryGet(error.Id, out var after));
         Assert.AreEqual(before.Version, after.Version);
-        Assert.AreEqual(ErrorStatus.InProgress, after.Status);
+        Assert.AreEqual(ErrorStatus.New, after.Status);
     }
 
     [TestMethod]
@@ -111,7 +109,7 @@ public class TicketGoneTests
 
         Assert.IsTrue(env.Index.TryGet(error.Id, out var stored));
         Assert.AreEqual(ErrorStatus.Resolved, stored.Status);
-        Assert.AreEqual(TicketStatuses.ARCHIVED, stored.TicketStatus);
+        Assert.IsTrue(stored.FinalizedAt > 0, "RESOLVED is an end state");
         Assert.AreEqual(TicketGuid, stored.TicketGuid, "the link stays, for the history");
         var removed = stored.Events.Single(e => e.EventType == ErrorEventTypes.TICKET_REMOVED);
         Assert.AreEqual(ErrorService.TICKETING_ACTOR_NAME, removed.UserName);
@@ -119,7 +117,7 @@ public class TicketGoneTests
         Assert.AreEqual("TI00000001", removed.Text);
         var last = stored.Events.Last();
         Assert.AreEqual(ErrorEventTypes.STATUS_CHANGED, last.EventType);
-        Assert.AreEqual("IN_PROGRESS", last.FromValue);
+        Assert.AreEqual("NEW", last.FromValue);
         Assert.AreEqual("RESOLVED", last.ToValue);
         Assert.IsTrue(stored.Events.ToList().IndexOf(removed) < stored.Events.ToList().IndexOf(last));
         var (changed, type) = env.Observer.Changes.Last();
@@ -129,18 +127,16 @@ public class TicketGoneTests
     }
 
     [TestMethod]
-    public void UT_TCK_06_A_ticket_gone_while_the_error_is_final_unknown_or_already_gone_changes_nothing()
+    public void UT_TCK_06_A_ticket_gone_while_the_error_is_ended_unknown_or_already_gone_changes_nothing()
     {
         var env = new TestEnvironment();
         var gone = env.Submit();
-        var closed = env.Submit(TestEnvironment.Chris);
+        var cancelled = env.Submit(TestEnvironment.Chris);
         _ = env.Errors.ApplyTicket(gone.Id, Ticket(TicketStatuses.IN_PROGRESS, TestEnvironment.Ben));
         Assert.IsTrue(env.Errors.ApplyTicketGone(gone.Id, TicketGuid, "TI00000001"));
-        Assert.IsFalse(env.Errors.ApplyTicketGone(gone.Id, TicketGuid, "TI00000001"), "already gone");
-        _ = env.Errors.ApplyTicket(closed.Id, Ticket(TicketStatuses.OPEN));
-        Assert.IsTrue(env.Index.TryGet(closed.Id, out var current));
-        Assert.IsTrue(env.Errors.Cancel(TestEnvironment.Chris, closed.Id, current.Version, "reported by mistake").Successful);
-        Assert.IsFalse(env.Errors.ApplyTicketGone(closed.Id, TicketGuid, "TI00000001"), "final");
+        Assert.IsFalse(env.Errors.ApplyTicketGone(gone.Id, TicketGuid, "TI00000001"), "already gone (the error is resolved)");
+        Assert.IsTrue(env.Errors.Cancel(TestEnvironment.Chris, cancelled.Id, cancelled.Version, "reported by mistake").Successful);
+        Assert.IsFalse(env.Errors.ApplyTicketGone(cancelled.Id, TicketGuid, "TI00000001"), "cancelled");
         Assert.IsFalse(env.Errors.ApplyTicketGone(Guid.NewGuid(), TicketGuid, "TI00000001"), "unknown");
     }
 
@@ -157,46 +153,41 @@ public class TicketGoneTests
         Assert.IsTrue(env.Index.TryGet(error.Id, out var after));
         Assert.AreEqual(before.Version, after.Version);
         Assert.AreEqual(before.Events.Count, after.Events.Count);
-        Assert.AreEqual(ErrorStatus.InProgress, after.Status);
+        Assert.AreEqual(ErrorStatus.New, after.Status);
     }
 
     [TestMethod]
-    public void UT_TCK_10_A_reopened_error_whose_ticket_is_gone_is_not_resolved_again()
+    public void UT_TCK_10_An_error_that_was_resolved_because_its_ticket_is_gone_is_not_looked_at_again()
     {
         var (env, error, _, watcher) = LinkedInProgress();
         _ = watcher.Sync();
         Assert.AreEqual(1, watcher.Sync());
         Assert.IsTrue(env.Index.TryGet(error.Id, out var resolved));
-        Assert.IsTrue(env.Errors.ChangeStatus(TestEnvironment.Ben, error.Id, "Reopen", resolved.Version, "not fixed").Successful);
-        Assert.IsTrue(env.Index.TryGet(error.Id, out var reopened));
-        Assert.AreEqual(ErrorStatus.InProgress, reopened.Status);
+        Assert.AreEqual(0, env.Index.GetLinkedToTickets().Count, "an ended error is no candidate for 'gone' any more");
 
-        Assert.AreEqual(0, watcher.Sync());
         Assert.AreEqual(0, watcher.Sync());
         Assert.AreEqual(0, watcher.Sync());
 
         Assert.IsTrue(env.Index.TryGet(error.Id, out var after));
-        Assert.AreEqual(ErrorStatus.InProgress, after.Status);
-        Assert.AreEqual(reopened.Version, after.Version);
-        Assert.AreEqual(reopened.Events.Count, after.Events.Count);
+        Assert.AreEqual(ErrorStatus.Resolved, after.Status);
+        Assert.AreEqual(resolved.Version, after.Version);
+        Assert.AreEqual(resolved.Events.Count, after.Events.Count);
         Assert.AreEqual(TicketGuid, after.TicketGuid, "the link stays, for the history");
     }
 
     [TestMethod]
-    public void UT_TCK_11_A_new_ticket_still_links_to_an_error_whose_old_ticket_is_gone()
+    public void UT_TCK_11_A_new_ticket_does_not_take_over_an_error_that_was_resolved_because_its_old_ticket_is_gone()
     {
         var (env, error, _, watcher) = LinkedInProgress();
         _ = watcher.Sync();
         Assert.AreEqual(1, watcher.Sync());
         var newGuid = Guid.Parse("c0000000-0000-0000-0000-000000000002");
 
-        Assert.IsTrue(env.Errors.ApplyTicket(error.Id, new TicketSnapshot(newGuid, "TI00000002", TicketStatuses.OPEN, null, false)));
+        Assert.IsFalse(env.Errors.ApplyTicket(error.Id, new TicketSnapshot(newGuid, "TI00000002", TicketStatuses.OPEN, null, false)), "AC-08: the error is ended, the operator reports again");
 
         Assert.IsTrue(env.Index.TryGet(error.Id, out var stored));
-        Assert.AreEqual(newGuid, stored.TicketGuid);
-        Assert.AreEqual("TI00000002", stored.TicketNumber);
-        Assert.AreEqual(TicketStatuses.OPEN, stored.TicketStatus);
-        Assert.AreEqual(1, stored.Events.Count(e => e.EventType == ErrorEventTypes.TICKET_LINKED && e.Text == "TI00000002"));
+        Assert.AreEqual(TicketGuid, stored.TicketGuid);
+        Assert.AreEqual(ErrorStatus.Resolved, stored.Status);
     }
 
     [TestMethod]
@@ -210,7 +201,7 @@ public class TicketGoneTests
         Assert.AreEqual(0, watcher.Sync());
 
         Assert.IsTrue(env.Index.TryGet(error.Id, out var stored));
-        Assert.AreEqual(ErrorStatus.InProgress, stored.Status);
+        Assert.AreEqual(ErrorStatus.New, stored.Status);
     }
 
     [TestMethod]
@@ -231,7 +222,7 @@ public class TicketGoneTests
         time += TimeSpan.FromSeconds(10);
         Assert.AreEqual(0, watcher.Sync(), "third miss, still too early");
         Assert.IsTrue(env.Index.TryGet(error.Id, out var early));
-        Assert.AreEqual(ErrorStatus.InProgress, early.Status);
+        Assert.AreEqual(ErrorStatus.New, early.Status);
 
         time += TimeSpan.FromSeconds(20);
         Assert.AreEqual(1, watcher.Sync(), "the misses span the interval");
@@ -240,7 +231,7 @@ public class TicketGoneTests
     }
 
     [TestMethod]
-    public void UT_TCK_14_Open_errors_of_the_reporter_are_never_pushed_out_by_resolved_ones()
+    public void UT_TCK_14_Active_errors_of_the_reporter_are_never_pushed_out_by_resolved_ones()
     {
         var env = new TestEnvironment();
         var open = env.Submit();
@@ -254,7 +245,7 @@ public class TicketGoneTests
         var shown = env.Index.GetOfReporter(TestEnvironment.Anna, env.Clock.UtcNowMs, 7, 2);
 
         Assert.AreEqual(2, shown.Count);
-        Assert.AreEqual(open.Id, shown[0].Id, "the open error comes first");
+        Assert.AreEqual(open.Id, shown[0].Id, "the active error comes first");
         Assert.AreEqual(resolvedB.Id, shown[1].Id, "then the newest of the others");
     }
 
@@ -269,7 +260,7 @@ public class TicketGoneTests
         Assert.AreEqual(0, watcher.Sync());
         Assert.AreEqual(0, watcher.Sync());
         Assert.IsTrue(env.Index.TryGet(error.Id, out var stored));
-        Assert.AreEqual(ErrorStatus.InProgress, stored.Status);
+        Assert.AreEqual(ErrorStatus.New, stored.Status);
 
         // what was counted before the failed reads is forgotten, and the first read after them looks for nothing
         source.Available = true;
@@ -316,8 +307,7 @@ public class TicketGoneTests
         source.Tickets.Add(new TicketReference(error.Id, Ticket(TicketStatuses.IN_PROGRESS, TestEnvironment.Ben)));
         var time = new DateTimeOffset(2026, 12, 2, 10, 0, 0, TimeSpan.Zero);
         var delays = new List<TimeSpan>();
-        TicketWatcher? watcher = null;
-        watcher = new TicketWatcher(
+        var watcher = new TicketWatcher(
             source,
             env.Errors.ApplyTicket,
             CancellationToken.None,
@@ -341,7 +331,7 @@ public class TicketGoneTests
     }
 
     [TestMethod]
-    public void UT_TCK_17_A_reopened_error_is_not_resolved_again_by_a_done_ticket_that_stays()
+    public void UT_TCK_17_A_ticket_that_is_done_resolves_once_and_is_not_applied_again_when_it_stays_or_is_opened_again()
     {
         var env = new TestEnvironment();
         var error = env.Submit();
@@ -351,45 +341,25 @@ public class TicketGoneTests
         Assert.AreEqual(1, watcher.Sync());
         Assert.IsTrue(env.Index.TryGet(error.Id, out var resolved));
         Assert.AreEqual(ErrorStatus.Resolved, resolved.Status);
-        Assert.IsTrue(env.Errors.ChangeStatus(TestEnvironment.Ben, error.Id, "Reopen", resolved.Version, "not fixed").Successful);
-        Assert.IsTrue(env.Index.TryGet(error.Id, out var reopened));
 
         Assert.AreEqual(0, watcher.Sync());
         Assert.AreEqual(0, watcher.Sync());
+
+        // AC-14: Done -> Open -> InProgress -> Done: the error stays as it is, nothing is written
+        foreach (var status in new[] { TicketStatuses.OPEN, TicketStatuses.IN_PROGRESS, TicketStatuses.DONE })
+        {
+            source.Tickets[0] = new TicketReference(error.Id, Ticket(status, TestEnvironment.Ben));
+            Assert.AreEqual(0, watcher.Sync(), status);
+        }
+
         Assert.IsTrue(env.Index.TryGet(error.Id, out var after));
-        Assert.AreEqual(ErrorStatus.InProgress, after.Status);
-        Assert.AreEqual(reopened.Version, after.Version);
-
-        // the ticket changes: that is applied again, forward only
-        source.Tickets[0] = new TicketReference(error.Id, Ticket(TicketStatuses.IN_PROGRESS, TestEnvironment.Ben));
-        Assert.AreEqual(1, watcher.Sync(), "only the ticket status is taken over");
-        Assert.IsTrue(env.Index.TryGet(error.Id, out var inProgress));
-        Assert.AreEqual(ErrorStatus.InProgress, inProgress.Status);
-        Assert.AreEqual(TicketStatuses.IN_PROGRESS, inProgress.TicketStatus);
-        source.Tickets[0] = new TicketReference(error.Id, Ticket(TicketStatuses.DONE, TestEnvironment.Ben));
-        Assert.AreEqual(1, watcher.Sync());
-        Assert.IsTrue(env.Index.TryGet(error.Id, out var again));
-        Assert.AreEqual(ErrorStatus.Resolved, again.Status);
+        Assert.AreEqual(ErrorStatus.Resolved, after.Status);
+        Assert.AreEqual(resolved.Version, after.Version);
+        Assert.AreEqual(resolved.Events.Count, after.Events.Count);
     }
 
     [TestMethod]
-    public void UT_TCK_18_A_new_assignee_after_a_reopen_is_applied_as_the_mapping_says()
-    {
-        var env = new TestEnvironment();
-        var error = env.Submit();
-        _ = env.Errors.ApplyTicket(error.Id, Ticket(TicketStatuses.DONE, TestEnvironment.Ben));
-        Assert.IsTrue(env.Index.TryGet(error.Id, out var resolved));
-        Assert.IsTrue(env.Errors.ChangeStatus(TestEnvironment.Ben, error.Id, "Reopen", resolved.Version, "not fixed").Successful);
-
-        Assert.IsTrue(env.Errors.ApplyTicket(error.Id, Ticket(TicketStatuses.DONE, TestEnvironment.Gil)));
-
-        Assert.IsTrue(env.Index.TryGet(error.Id, out var stored));
-        Assert.AreEqual("gil", stored.AssigneeName);
-        Assert.AreEqual(ErrorStatus.Resolved, stored.Status, "the ticket changed and says Done");
-    }
-
-    [TestMethod]
-    public void UT_TCK_19_A_resolved_error_whose_ticket_is_gone_notes_it_and_stays_resolved_and_a_reopen_stays()
+    public void UT_TCK_19_A_resolved_error_whose_ticket_is_archived_afterwards_stays_as_it_is()
     {
         var env = new TestEnvironment();
         var error = env.Submit();
@@ -397,29 +367,21 @@ public class TicketGoneTests
         source.Tickets.Add(new TicketReference(error.Id, Ticket(TicketStatuses.DONE, TestEnvironment.Ben)));
         var watcher = Watcher(env, source);
         Assert.AreEqual(1, watcher.Sync());
+        Assert.IsTrue(env.Index.TryGet(error.Id, out var resolved));
         source.Tickets.Clear();
 
-        Assert.AreEqual(0, watcher.Sync(), "first miss");
-        Assert.AreEqual(1, watcher.Sync(), "second miss");
+        Assert.AreEqual(0, watcher.Sync(), "first miss: the error is ended, there is nothing to look for");
+        Assert.AreEqual(0, watcher.Sync());
 
         Assert.IsTrue(env.Index.TryGet(error.Id, out var stored));
         Assert.AreEqual(ErrorStatus.Resolved, stored.Status);
-        Assert.AreEqual(TicketStatuses.ARCHIVED, stored.TicketStatus);
-        Assert.AreEqual(ErrorEventTypes.TICKET_REMOVED, stored.Events.Last().EventType);
+        Assert.AreEqual(resolved.Version, stored.Version);
         Assert.AreEqual(1, stored.Events.Count(e => e.EventType == ErrorEventTypes.STATUS_CHANGED), "only the change to resolved by the Done ticket");
-
-        Assert.IsTrue(env.Errors.ChangeStatus(TestEnvironment.Ben, error.Id, "Reopen", stored.Version, "not fixed").Successful);
-        Assert.IsTrue(env.Index.TryGet(error.Id, out var reopened));
-        Assert.AreEqual(0, watcher.Sync());
-        Assert.AreEqual(0, watcher.Sync());
-        Assert.AreEqual(0, watcher.Sync());
-        Assert.IsTrue(env.Index.TryGet(error.Id, out var after));
-        Assert.AreEqual(ErrorStatus.InProgress, after.Status);
-        Assert.AreEqual(reopened.Version, after.Version);
+        Assert.AreEqual(0, stored.Events.Count(e => e.EventType == ErrorEventTypes.TICKET_REMOVED));
     }
 
     [TestMethod]
-    public void UT_TCK_20_A_second_ticket_takes_the_error_only_after_the_linked_one_is_noted_as_gone()
+    public void UT_TCK_20_A_second_ticket_waits_while_the_linked_one_is_missing_and_does_not_take_the_error_once_it_is_resolved_by_the_missing_ticket()
     {
         var env = new TestEnvironment();
         var error = env.Submit();
@@ -442,192 +404,12 @@ public class TicketGoneTests
         Assert.IsTrue(env.Index.TryGet(error.Id, out var waiting));
         Assert.AreEqual(TicketGuid, waiting.TicketGuid);
 
-        // the linked ticket is noted as gone (archived): the other one may take over
-        Assert.AreEqual(1, watcher.Sync(), "second miss: the error is resolved and the ticket status is Archived");
-        Assert.AreEqual(1, watcher.Sync(), "now the other ticket takes over");
-        Assert.IsTrue(env.Index.TryGet(error.Id, out var taken));
-        Assert.AreEqual(otherGuid, taken.TicketGuid);
-        Assert.AreEqual(TicketStatuses.IN_PROGRESS, taken.TicketStatus);
-    }
-
-    [TestMethod]
-    public void UT_TCK_21_An_assignment_in_emt_after_a_reopen_is_not_taken_for_a_ticket_change()
-    {
-        var env = new TestEnvironment();
-        var error = env.Submit();
-        var source = new FakeSource();
-        source.Tickets.Add(new TicketReference(error.Id, Ticket(TicketStatuses.DONE, TestEnvironment.Ben)));
-        var watcher = Watcher(env, source);
-        Assert.AreEqual(1, watcher.Sync());
-        Assert.IsTrue(env.Index.TryGet(error.Id, out var resolved));
-        Assert.IsTrue(env.Errors.ChangeStatus(TestEnvironment.Ben, error.Id, "Reopen", resolved.Version, "not fixed").Successful);
-        Assert.IsTrue(env.Index.TryGet(error.Id, out var reopened));
-        Assert.IsTrue(env.Errors.Assign(TestEnvironment.Ben, error.Id, TestEnvironment.Gil, reopened.Version).Successful);
-        Assert.IsTrue(env.Index.TryGet(error.Id, out var assigned));
-
-        Assert.AreEqual(0, watcher.Sync());
-        Assert.AreEqual(0, watcher.Sync());
-
+        // the linked ticket is gone: the error is resolved (ended), the other ticket changes nothing
+        Assert.AreEqual(1, watcher.Sync(), "second miss: the error is resolved");
+        Assert.AreEqual(0, watcher.Sync(), "the other ticket does not take an ended error");
         Assert.IsTrue(env.Index.TryGet(error.Id, out var after));
-        Assert.AreEqual(ErrorStatus.InProgress, after.Status);
-        Assert.AreEqual(TestEnvironment.Gil, after.AssigneeUserId, "the assignee of EMT stays");
-        Assert.AreEqual(assigned.Version, after.Version);
-
-        // the assignee of the ticket really changes: that is applied
-        source.Tickets[0] = new TicketReference(error.Id, Ticket(TicketStatuses.DONE, TestEnvironment.Hana));
-        Assert.AreEqual(1, watcher.Sync());
-        Assert.IsTrue(env.Index.TryGet(error.Id, out var changed));
-        Assert.AreEqual(TestEnvironment.Hana, changed.AssigneeUserId);
-        Assert.AreEqual(ErrorStatus.Resolved, changed.Status);
-    }
-
-    [TestMethod]
-    public void UT_TCK_22_An_error_saved_before_the_ticket_assignee_was_recorded_takes_it_as_seen_without_a_status_change()
-    {
-        var env = new TestEnvironment();
-        var error = env.Submit();
-        _ = env.Errors.ApplyTicket(error.Id, Ticket(TicketStatuses.DONE, TestEnvironment.Ben));
-        Assert.IsTrue(env.Index.TryGet(error.Id, out var resolved));
-        Assert.IsTrue(env.Errors.ChangeStatus(TestEnvironment.Ben, error.Id, "Reopen", resolved.Version, "not fixed").Successful);
-        Assert.IsTrue(env.Index.TryGet(error.Id, out var old));
-        old.TicketAssigneeKnown = false;
-        old.TicketAssigneeUserId = null;
-        env.Index.Set(old);
-
-        _ = env.Errors.ApplyTicket(error.Id, Ticket(TicketStatuses.DONE, TestEnvironment.Ben));
-
-        Assert.IsTrue(env.Index.TryGet(error.Id, out var after));
-        Assert.AreEqual(ErrorStatus.InProgress, after.Status);
-        Assert.IsTrue(after.TicketAssigneeKnown);
-        Assert.AreEqual(TestEnvironment.Ben, after.TicketAssigneeUserId);
-        Assert.IsFalse(env.Errors.ApplyTicket(error.Id, Ticket(TicketStatuses.DONE, TestEnvironment.Ben)), "now nothing to do");
-    }
-
-    [TestMethod]
-    public void UT_TCK_23_The_ticket_assignee_survives_the_ilp_mapper_and_a_missing_key_is_unknown()
-    {
-        var env = new TestEnvironment();
-        var error = env.Submit();
-        _ = env.Errors.ApplyTicket(error.Id, Ticket(TicketStatuses.OPEN, TestEnvironment.Ben));
-        Assert.IsTrue(env.Index.TryGet(error.Id, out var stored));
-
-        var state = ErrorRecordIlpMapper.ToIlpState(stored);
-        Assert.IsTrue(ErrorRecordIlpMapper.TryParse(state, out var parsed));
-        Assert.IsTrue(parsed.TicketAssigneeKnown);
-        Assert.AreEqual(TestEnvironment.Ben, parsed.TicketAssigneeUserId);
-
-        _ = state.Remove(new StringState(ErrorRecordIlpMapper.Keys.TICKET_ASSIGNEE_USER_ID), out _);
-        Assert.IsTrue(ErrorRecordIlpMapper.TryParse(state, out var old));
-        Assert.IsFalse(old.TicketAssigneeKnown);
-        Assert.IsNull(old.TicketAssigneeUserId);
-    }
-
-    [TestMethod]
-    public void UT_TCK_24_A_ticket_gone_after_it_said_done_leaves_a_reopened_error_alone()
-    {
-        var env = new TestEnvironment();
-        var error = env.Submit();
-        var source = new FakeSource();
-        source.Tickets.Add(new TicketReference(error.Id, Ticket(TicketStatuses.DONE, TestEnvironment.Ben)));
-        var watcher = Watcher(env, source);
-        Assert.AreEqual(1, watcher.Sync());
-        Assert.IsTrue(env.Index.TryGet(error.Id, out var resolved));
-        Assert.IsTrue(env.Errors.ChangeStatus(TestEnvironment.Ben, error.Id, "Reopen", resolved.Version, "not fixed").Successful);
-        source.Tickets.Clear();
-
-        Assert.AreEqual(0, watcher.Sync(), "first miss");
-        Assert.AreEqual(1, watcher.Sync(), "second miss: only noted");
-        Assert.AreEqual(0, watcher.Sync());
-
-        Assert.IsTrue(env.Index.TryGet(error.Id, out var stored));
-        Assert.AreEqual(ErrorStatus.InProgress, stored.Status);
-        Assert.AreEqual(TicketStatuses.ARCHIVED, stored.TicketStatus);
-        Assert.AreEqual(ErrorEventTypes.TICKET_REMOVED, stored.Events.Last().EventType);
-    }
-
-    private static FakeNotificationPublisher AttachNotifications(TestEnvironment env)
-    {
-        var publisher = new FakeNotificationPublisher();
-        env.Errors.AddObserver(new NotificationObserver(publisher, env.Errors, env.Permissions.HasPermission, () => env.Permissions.GetUsersWithPermission(FSDEV.MOD.Emt.Emt.Constants.Permissions.MANAGE_ERRORS), CancellationToken.None, true));
-        return publisher;
-    }
-
-    [TestMethod]
-    public void UT_TCK_25_The_migration_of_the_seen_assignee_publishes_no_notification_and_keeps_the_version()
-    {
-        var env = new TestEnvironment();
-        var error = env.Submit();
-        _ = env.Errors.ApplyTicket(error.Id, Ticket(TicketStatuses.IN_PROGRESS, TestEnvironment.Ben));
-        Assert.IsTrue(env.Index.TryGet(error.Id, out var old));
-        old.TicketAssigneeKnown = false;
-        old.TicketAssigneeUserId = null;
-        env.Index.Set(old);
-        var publisher = AttachNotifications(env);
-
-        Assert.IsTrue(env.Errors.ApplyTicket(error.Id, Ticket(TicketStatuses.IN_PROGRESS, TestEnvironment.Ben)), "the seen assignee is saved");
-
-        Assert.AreEqual(0, publisher.Published.Count);
-        Assert.AreEqual(0, publisher.Archived.Count);
-        Assert.IsTrue(env.Index.TryGet(error.Id, out var after));
-        Assert.IsTrue(after.TicketAssigneeKnown);
-        Assert.AreEqual(old.Version, after.Version, "bookkeeping keeps the version");
-        Assert.AreEqual(old.Events.Count, after.Events.Count);
-        Assert.AreEqual(ErrorChangeType.Refreshed, env.Observer.Changes.Last().Item2);
-    }
-
-    [TestMethod]
-    public void UT_TCK_26_An_assignment_in_emt_that_the_ticket_repeats_publishes_nothing_new()
-    {
-        var env = new TestEnvironment();
-        var error = env.Submit();
-        _ = env.Errors.ApplyTicket(error.Id, Ticket(TicketStatuses.OPEN));
-        Assert.IsTrue(env.Index.TryGet(error.Id, out var linked));
-        Assert.IsTrue(env.Errors.ChangeStatus(TestEnvironment.Ben, error.Id, "Acknowledge", linked.Version, null).Successful);
-        Assert.IsTrue(env.Index.TryGet(error.Id, out var acknowledged));
-        Assert.IsTrue(env.Errors.Assign(TestEnvironment.Ben, error.Id, TestEnvironment.Gil, acknowledged.Version).Successful);
-        Assert.IsTrue(env.Index.TryGet(error.Id, out var assigned));
-        var publisher = AttachNotifications(env);
-
-        Assert.IsTrue(env.Errors.ApplyTicket(error.Id, Ticket(TicketStatuses.OPEN, TestEnvironment.Gil)), "the seen assignee is saved");
-
-        Assert.AreEqual(0, publisher.Published.Count, "nobody is told a second time");
-        Assert.IsTrue(env.Index.TryGet(error.Id, out var after));
-        Assert.AreEqual(assigned.Version, after.Version);
-        Assert.AreEqual(TestEnvironment.Gil, after.TicketAssigneeUserId);
-    }
-
-    [TestMethod]
-    public void UT_TCK_27_A_real_status_change_of_the_ticket_still_publishes_and_the_same_ticket_again_does_not()
-    {
-        var env = new TestEnvironment();
-        var error = env.Submit();
-        _ = env.Errors.ApplyTicket(error.Id, Ticket(TicketStatuses.OPEN, TestEnvironment.Gil));
-        var publisher = AttachNotifications(env);
-
-        Assert.IsTrue(env.Errors.ApplyTicket(error.Id, Ticket(TicketStatuses.IN_PROGRESS, TestEnvironment.Gil)));
-        var published = publisher.Published.Count;
-        Assert.IsTrue(published > 0, "the status change is told");
-        Assert.IsTrue(env.Index.TryGet(error.Id, out var after));
-        Assert.AreEqual(ErrorStatus.InProgress, after.Status);
-
-        Assert.IsFalse(env.Errors.ApplyTicket(error.Id, Ticket(TicketStatuses.IN_PROGRESS, TestEnvironment.Gil)));
-        Assert.AreEqual(published, publisher.Published.Count);
-    }
-
-    [TestMethod]
-    public void UT_TCK_28_A_first_sight_of_a_ticket_without_assignee_keeps_the_assignee_set_in_emt()
-    {
-        var env = new TestEnvironment();
-        var error = env.Submit();
-        Assert.IsTrue(env.Errors.Assign(TestEnvironment.Ben, error.Id, TestEnvironment.Gil, error.Version).Successful);
-
-        _ = env.Errors.ApplyTicket(error.Id, Ticket(TicketStatuses.OPEN));
-
-        Assert.IsTrue(env.Index.TryGet(error.Id, out var stored));
-        Assert.AreEqual(TestEnvironment.Gil, stored.AssigneeUserId, "the ticket has none, the assignee of EMT stays");
-        Assert.IsTrue(stored.TicketAssigneeKnown);
-        Assert.IsNull(stored.TicketAssigneeUserId);
-        Assert.AreEqual(TicketGuid, stored.TicketGuid);
+        Assert.AreEqual(TicketGuid, after.TicketGuid);
+        Assert.AreEqual(ErrorStatus.Resolved, after.Status);
     }
 
     [TestMethod]
@@ -659,7 +441,7 @@ public class TicketGoneTests
         source.Tickets.Clear();
         Assert.AreEqual(0, watcher.Sync(), "first miss again, not the second");
         Assert.IsTrue(env.Index.TryGet(error.Id, out var stored));
-        Assert.AreEqual(ErrorStatus.InProgress, stored.Status);
+        Assert.AreEqual(ErrorStatus.New, stored.Status);
 
         Assert.AreEqual(1, watcher.Sync(), "second miss in a row");
         Assert.IsTrue(env.Index.TryGet(error.Id, out var resolved));

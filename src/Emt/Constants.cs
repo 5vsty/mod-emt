@@ -68,13 +68,8 @@ public static class Constants
             public const string GET_MY_ERRORS = "funcGetMyErrors";
             public const string DISMISS_MY_ERRORS = "funcDismissMyErrors";
             public const string CANCEL_ERROR = "funcCancelError";
-            public const string DELETE_ERROR = "funcDeleteError";
+            public const string RESOLVE_ERROR = "funcResolveError";
             public const string GET_ERROR_DETAIL = "funcGetErrorDetail";
-            public const string CHANGE_ERROR_STATUS = "funcChangeErrorStatus";
-            public const string ASSIGN_ERROR = "funcAssignError";
-            public const string CHANGE_ERROR_SEVERITY = "funcChangeErrorSeverity";
-            public const string ADD_ERROR_NOTE = "funcAddErrorNote";
-            public const string GET_ASSIGNABLE_USERS = "funcGetAssignableUsers";
             public const string GET_ERROR_CODES = "funcGetErrorCodes";
             public const string SAVE_ERROR_CODE = "funcSaveErrorCode";
             public const string DELETE_ERROR_CODE = "funcDeleteErrorCode";
@@ -89,9 +84,7 @@ public static class Constants
             public const string GET_MY_ERRORS = "funcResponseGetMyErrors";
             public const string DISMISS_MY_ERRORS = "funcResponseDismissMyErrors";
             public const string CHANGE_ERROR = "funcResponseChangeError";
-            public const string DELETE_ERROR = "funcResponseDeleteError";
             public const string GET_ERROR_DETAIL = "funcResponseGetErrorDetail";
-            public const string GET_ASSIGNABLE_USERS = "funcResponseGetAssignableUsers";
             public const string GET_ERROR_CODES = "funcResponseGetErrorCodes";
             public const string SAVE_ERROR_CODE = "funcResponseSaveErrorCode";
             public const string DELETE_ERROR_CODE = "funcResponseDeleteErrorCode";
@@ -120,7 +113,6 @@ public static class Constants
 
     public static class Tables
     {
-        public const string ERROR_LIST = "997b9483-d628-4135-a81e-5df70cc2caf2";
         public const string ERROR_CODES = "8a8eb2f7-3280-4066-8a4a-676ea5ff6115";
     }
 
@@ -141,6 +133,9 @@ public static class Constants
         public const int MIN_RETENTION_DAYS = 30;
         public const int DEFAULT_RETENTION_DAYS = 365;
         public const int MAX_MY_ERRORS = 100;
+
+        /// <summary>The report form (operator page) offers at most this many codes, and the "other" code as one more (FEATURE-2026-007, FR-A6).</summary>
+        public const int MAX_REPORT_CODES = 8;
         public const int MY_ERRORS_RECENT_DAYS = 30;
     }
 

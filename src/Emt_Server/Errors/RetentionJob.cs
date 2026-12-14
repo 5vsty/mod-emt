@@ -6,7 +6,7 @@ using FSDEV.MOD.Emt.Emt_Server.Storage;
 namespace FSDEV.MOD.Emt.Emt_Server.Errors;
 
 /// <summary>
-/// Removes errors that reached a final status longer ago than the retention time (FR-32, BR-21, D-11: default 365 days).
+/// Removes errors that reached a final status (cancelled, closed, rejected) longer ago than the retention time (FR-32, BR-21, D-11: default 365 days).
 /// Errors that are not in a final status are never removed, however old they are - this includes RESOLVED (BR-21, AC-83).
 /// </summary>
 public class RetentionJob
@@ -41,7 +41,7 @@ public class RetentionJob
 
         foreach (var error in Index.GetAll())
         {
-            if (!ErrorLifecycle.IsFinal(error.Status) || error.FinalizedAt <= 0 || error.FinalizedAt >= cutoff)
+            if (error.Status is not (ErrorStatus.Closed or ErrorStatus.Rejected or ErrorStatus.Cancelled) || error.FinalizedAt <= 0 || error.FinalizedAt >= cutoff)
             {
                 continue;
             }

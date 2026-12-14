@@ -6,6 +6,7 @@ using FSDEV.MOD.Emt.Emt_Server.Locations;
 using FSDEV.MOD.Emt.Emt_Server.Notifications;
 using FSDEV.MOD.Emt.Emt_Server.Security;
 using FSDEV.MOD.Emt.Emt_Server.Storage;
+using Newtonsoft.Json.Linq;
 using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using Constants = FSDEV.MOD.Emt.Emt.Constants;
@@ -15,8 +16,10 @@ namespace FSDEV.MOD.Emt.Emt_Server.Errors;
 public record SubmitResult(ErrorRecord Error, bool Duplicate, bool NoManagersConfigured);
 
 /// <param name="CodeDescription">the description of the error code as it is now in the catalog (it explains the problem; a change in the catalog shows on every error of the code).</param>
-public record ErrorDetailResult(ErrorRecord Error, List<ErrorAction> AllowedActions, string CodeDescription = "");
+/// <param name="TicketStatus">the status of the ticket of the error as the ticketing module has it now; empty without a ticket or when it is not known.</param>
+public record ErrorDetailResult(ErrorRecord Error, List<ErrorAction> AllowedActions, string CodeDescription = "", string TicketStatus = "");
 
+/// <param name="NoActiveCodes">true = there is no code but the "other" code (FEATURE-2026-007: that one is always offered).</param>
 /// <param name="WorkstationScoped">true = the codes are the codes of the user's workstation (FEATURE-2026-003, FR-08).</param>
 /// <param name="Workstation">The user's workstation (FEATURE-2026-006, FR-01); when set the form asks no location: LocationEnabled is false and Locations is empty.</param>
 public record ReportFormData(List<ErrorCode> Codes, IReadOnlyList<LocationOption> Locations, bool NoActiveCodes, bool LocationEnabled = true, bool WorkstationScoped = false, ReportWorkstation? Workstation = null);
@@ -52,6 +55,9 @@ public class ErrorService : INotificationStateStore
     /// <summary>Which codes a user may report (FEATURE-2026-003); null = every code, as before the workstations had codes.</summary>
     private IReportCodeScope? ReportScope;
 
+    /// <summary>Ticket id → status of the ticket as the ticketing module has it (the snapshot of the <see cref="Tickets.TicketWatcher"/>); null = no ticketing, the status is always empty.</summary>
+    public Func<Guid, string>? TicketStatusOf { get; set; }
+
     /// <param name="locationEnabled">false = the facility structure is never read and a report needs no location (config Location.Enabled).</param>
     public ErrorService(IErrorStore store, ErrorIndex index, IErrorNumberSource sequence, CatalogStore catalog, LocationProvider locations, EmtPermissionService permissions, IClock clock, bool locationEnabled = true)
     {
@@ -86,6 +92,9 @@ public class ErrorService : INotificationStateStore
         error = null;
         return false;
     }
+
+    public IReadOnlyList<Guid> GetEndedWithNotifications() =>
+        Index.GetAll().Where(error => ErrorLifecycle.IsEnded(error.Status) && !string.IsNullOrWhiteSpace(error.NotificationId)).Select(error => error.Id).ToList();
 
     /// <summary>
     /// Remembers the notification of an error (FR-24). Written under the lock of the error like every change, but it is no change of the error:
@@ -126,24 +135,25 @@ public class ErrorService : INotificationStateStore
             return OperationResult<ReportFormData>.Fail(Reasons.UNAVAILABLE);
         }
 
-        // the workstation of the user replaces the location, so the structure is not read (FEATURE-2026-006, FR-02, OQ-01)
+        // FEATURE-2026-007 (OQ-A8, FR-A6): the operator page asks no location for any user (with or without a workstation), so the structure is never read here
         var workstation = scope.Kind == ReportScopeKind.Assigned ? scope.Workstation : null;
         IReadOnlyList<LocationOption> locations = [];
-        if (LocationEnabled && workstation is null && !Locations.TryGetAll(out locations!))
-        {
-            return OperationResult<ReportFormData>.Fail(Reasons.UNAVAILABLE);
-        }
 
-        var codes = Catalog.GetActiveForReport();
+        // FEATURE-2026-007 (FR-A6, FR-A7, FR-A8): at most MAX_REPORT_CODES codes ordered by their code the way the page sorts them (numbers inside a code compare as numbers; the codes of the user's workstation when it has one, otherwise
+        // all active codes), and the "other" code always as the last one: it does not depend on the workstation or on the switch of the settings
         var workstationScoped = scope.Kind == ReportScopeKind.Assigned;
-        if (workstationScoped)
-        {
-            // the codes of the user's workstation that are active; "other" is never one of them (FR-06, BR-06, BR-07)
-            codes = codes.Where(code => !code.IsOther && scope.CodeIds.Contains(code.Id)).ToList();
-        }
+        var regular = Catalog.GetActiveForReport().Where(code => !code.IsOther && (!workstationScoped || scope.CodeIds.Contains(code.Id)));
+        var codes = regular.OrderBy(code => code.Code, NaturalStringComparer.Instance).Take(Constants.Limits.MAX_REPORT_CODES).ToList();
+        var noRegularCodes = codes.Count == 0;
+        codes.Add(GetOtherCode());
 
-        return OperationResult<ReportFormData>.Ok(new ReportFormData(codes, locations, codes.Count == 0, LocationEnabled && workstation is null, workstationScoped, workstation));
+        // the "other" code is always there, so the form is never empty: NoActiveCodes only says that there is no other code than "other" (a user without codes still reports "other")
+        return OperationResult<ReportFormData>.Ok(new ReportFormData(codes, locations, noRegularCodes, false, workstationScoped, workstation));
     }
+
+    /// <summary>The "other" code of the catalog (it is always offered, see <see cref="GetReportFormData"/>); a catalog without it gets the standard one.</summary>
+    private ErrorCode GetOtherCode() => Catalog.TryGet(Guid.Parse(Constants.Catalog.OTHER_CODE_ID), out var other) && other.IsOther ? other : CatalogStore.CreateOtherCode(Clock.UtcNowMs);
+
 
     public OperationResult<SubmitResult> Submit(Guid userId, Guid clientRequestId, string? locationId, Guid errorCodeId, string? description)
     {
@@ -170,7 +180,7 @@ public class ErrorService : INotificationStateStore
         var workstation = scope.Kind == ReportScopeKind.Assigned ? scope.Workstation : null;
 
         var codeFound = Catalog.TryGet(errorCodeId, out var code);
-        var errors = ErrorReportValidator.Validate(locationId, errorCodeId, codeFound && code.IsOther, description, LocationEnabled && workstation is null);
+        var errors = ErrorReportValidator.Validate(locationId, errorCodeId, description, false);
         if (errorCodeId != Guid.Empty && !codeFound)
         {
             errors.Add(new ValidationError("ErrorCodeId", ValidationKeys.INVALID));
@@ -181,7 +191,8 @@ public class ErrorService : INotificationStateStore
             return OperationResult<SubmitResult>.Invalid(errors);
         }
 
-        if (!code.Active)
+        // the "other" code is always reported (also with the switch of the settings off); every other code has to be active
+        if (!code.Active && !code.IsOther)
         {
             return OperationResult<SubmitResult>.Fail(Reasons.ERROR_CODE_INACTIVE);
         }
@@ -192,30 +203,23 @@ public class ErrorService : INotificationStateStore
             return OperationResult<SubmitResult>.Fail(Reasons.UNAVAILABLE);
         }
 
-        if (scope.Kind == ReportScopeKind.Assigned && (code.IsOther || !scope.CodeIds.Contains(code.Id)))
+        if (scope.Kind == ReportScopeKind.Assigned && !code.IsOther && !scope.CodeIds.Contains(code.Id))
         {
             Logging.Log(LogLevel.Info, $"{LOG_PREFIX}[{nameof(Submit)}] Report of user {userId} rejected: error code {code.Code} is not assigned to the user's workstation");
             return OperationResult<SubmitResult>.Fail(Reasons.ERROR_CODE_NOT_ASSIGNED);
         }
 
-        // without the location switch no structure is read, the error just has no location
+        // FEATURE-2026-007 (OQ-A8, FR-A6): a report needs no location. A user without a workstation (scope All) sends none, so the error has no location; the structure is only read when
+        // a LocationId is sent (Location.Enabled on), and a LocationId that is not valid or cannot be checked is ignored
         var location = new LocationOption(string.Empty, string.Empty, string.Empty);
         if (workstation is not null)
         {
             // the workstation replaces the location: no LocationId, the path is the place text of the workstation (BR-04); a LocationId of the request is ignored
             location = new LocationOption(string.Empty, workstation.PlaceText, string.Empty);
         }
-        else if (LocationEnabled)
+        else if (LocationEnabled && !string.IsNullOrWhiteSpace(locationId) && Locations.TryGetAll(out _) && Locations.TryGet(locationId, out var sent))
         {
-            if (!Locations.TryGetAll(out _))
-            {
-                return OperationResult<SubmitResult>.Fail(Reasons.UNAVAILABLE);
-            }
-
-            if (!Locations.TryGet(locationId!, out location))
-            {
-                return OperationResult<SubmitResult>.Fail(Reasons.LOCATION_NOT_FOUND);
-            }
+            location = sent;
         }
 
         var now = Clock.UtcNowMs;
@@ -333,8 +337,14 @@ public class ErrorService : INotificationStateStore
         return failed ? OperationResult<int>.Fail(Reasons.UNAVAILABLE) : OperationResult<int>.Ok(dismissed);
     }
 
-    /// <summary>Nothing left to do for the reporter: the error is resolved or in a final status.</summary>
-    private static bool IsDone(ErrorStatus status) => status == ErrorStatus.Resolved || ErrorLifecycle.IsFinal(status);
+    /// <summary>Nothing left to do for the reporter: the error is ended (resolved, cancelled, closed, rejected).</summary>
+    private static bool IsDone(ErrorStatus status) => ErrorLifecycle.IsEnded(status);
+
+    /// <summary>The status of the ticket of the error as the ticketing module has it now (<see cref="TicketStatusOf"/>); empty without ticket or when it is not known.</summary>
+    public string GetTicketStatus(ErrorRecord error) => error.GetTicketStatus(TicketStatusOf);
+
+    /// <summary>The ErrorSummary of the contract of an error, with the ticket status and the button state that are read from the ticketing module now.</summary>
+    public JObject ToSummaryJson(ErrorRecord error, bool includeDescription = false) => error.ToSummaryJson(includeDescription, GetTicketStatus(error));
 
     public OperationResult<ErrorDetailResult> GetDetail(Guid userId, Guid errorId)
     {
@@ -357,136 +367,71 @@ public class ErrorService : INotificationStateStore
             return OperationResult<ErrorDetailResult>.Fail(Reasons.FORBIDDEN);
         }
 
-        var allowed = ErrorLifecycle.GetAllowedActions(error.Status, isManager, isReporter && isReportPermitted);
+        var allowed = ErrorLifecycle.GetAllowedActions(error.Status, isManager, isReporter && isReportPermitted, error.TicketGuid is not null);
         var codeDescription = Catalog.TryGet(error.ErrorCodeId, out var code) ? code.Description : string.Empty;
-        return OperationResult<ErrorDetailResult>.Ok(new ErrorDetailResult(error, allowed, codeDescription));
+        return OperationResult<ErrorDetailResult>.Ok(new ErrorDetailResult(error, allowed, codeDescription, GetTicketStatus(error)));
     }
 
     /// <summary>
-    /// Cancels a report that nobody works on yet (status NEW), with a reason: the reporter cancels the own report, an error manager any report
-    /// (the status buttons of the manager are gone until the ticketing link, cancelling stays).
+    /// Cancels the report of the reporter (FEATURE-2026-007, FR-B8): only the reporter of the error may do it, only while the error is active and has no ticket
+    /// (the ticket is handled in the ticketing module, EMT does not change it). The reason is optional.
     /// </summary>
     public OperationResult<ErrorRecord> Cancel(Guid userId, Guid errorId, int expectedVersion, string? text)
     {
-        var isManager = Permissions.HasPermission(userId, Constants.Permissions.MANAGE_ERRORS);
-        if (!isManager && !Permissions.HasPermission(userId, Constants.Permissions.REPORT_ERRORS))
+        if (!Permissions.HasPermission(userId, Constants.Permissions.REPORT_ERRORS) && !Permissions.HasPermission(userId, Constants.Permissions.MANAGE_ERRORS))
         {
             return OperationResult<ErrorRecord>.Fail(Reasons.FORBIDDEN);
         }
 
-        var textErrors = ValidateActionText(ErrorAction.Cancel, text);
+        var textErrors = ValidateActionText(text);
         if (textErrors.Count > 0)
         {
             return OperationResult<ErrorRecord>.Invalid(textErrors);
         }
 
+        // "has a ticket" is answered before the version is compared: the reporter whose page is out of date still learns that the error has a ticket now (the reply carries the error)
+        if (Index.TryGet(errorId, out var known) && known.ReporterUserId == userId && ErrorLifecycle.IsActive(known.Status) && known.TicketGuid is not null)
+        {
+            return OperationResult<ErrorRecord>.Fail(Reasons.HAS_TICKET, known);
+        }
+
         return Change(userId, errorId, expectedVersion, (error, now) =>
         {
-            if (!isManager && error.ReporterUserId != userId)
+            if (error.ReporterUserId != userId)
             {
                 return Reasons.NOT_REPORTER;
             }
 
-            return ApplyStatusAction(error, ErrorAction.Cancel, text, userId, now);
+            if (!ErrorLifecycle.TryGetTarget(error.Status, ErrorAction.Cancel, out _))
+            {
+                return Reasons.INVALID_TRANSITION;
+            }
+
+            return error.TicketGuid is not null ? Reasons.HAS_TICKET : ApplyStatusAction(error, ErrorAction.Cancel, text, userId, now);
         }, true);
     }
 
-    /// <summary>
-    /// Removes the error with its history for good (ILP, index, tables); only error managers may do this. Unlike the retention job
-    /// it does not wait for a final status.
-    /// </summary>
-    public OperationResult<bool> Delete(Guid userId, Guid errorId)
-    {
-        if (!Permissions.HasPermission(userId, Constants.Permissions.MANAGE_ERRORS))
-        {
-            return OperationResult<bool>.Fail(Reasons.FORBIDDEN);
-        }
-
-        lock (ErrorLocks.GetOrAdd(errorId, _ => new object()))
-        {
-            if (!Index.TryGet(errorId, out var error))
-            {
-                return OperationResult<bool>.Fail(Reasons.NOT_FOUND);
-            }
-
-            if (!Store.TryDelete(error))
-            {
-                return OperationResult<bool>.Fail(Reasons.UNAVAILABLE);
-            }
-
-            _ = Index.Remove(errorId);
-            Notify(error, ErrorChangeType.Deleted);
-        }
-
-        _ = ErrorLocks.TryRemove(errorId, out _);
-        return OperationResult<bool>.Ok(true);
-    }
-
-    public OperationResult<ErrorRecord> ChangeStatus(Guid userId, Guid errorId, string? action, int expectedVersion, string? text)
+    /// <summary>Resolves an active error (FEATURE-2026-007, FR-B4): the error manager closes an error without a ticket, or one whose problem is gone. The reason is optional.</summary>
+    public OperationResult<ErrorRecord> Resolve(Guid userId, Guid errorId, int expectedVersion, string? text)
     {
         if (!Permissions.HasPermission(userId, Constants.Permissions.MANAGE_ERRORS))
         {
             return OperationResult<ErrorRecord>.Fail(Reasons.FORBIDDEN);
         }
 
-        if (!ErrorEnumExtensions.TryParseAction(action, out var parsedAction))
-        {
-            return OperationResult<ErrorRecord>.Invalid([new ValidationError("Action", ValidationKeys.INVALID)]);
-        }
-
-        // cancelling is the action of the reporter and has its own message
-        if (ErrorLifecycle.IsReporterAction(parsedAction))
-        {
-            return OperationResult<ErrorRecord>.Fail(Reasons.INVALID_TRANSITION);
-        }
-
-        var textErrors = ValidateActionText(parsedAction, text);
+        var textErrors = ValidateActionText(text);
         if (textErrors.Count > 0)
         {
             return OperationResult<ErrorRecord>.Invalid(textErrors);
         }
 
-        return Change(userId, errorId, expectedVersion, (error, now) => ApplyStatusAction(error, parsedAction, text, userId, now), true);
-    }
-
-    public OperationResult<ErrorRecord> Assign(Guid userId, Guid errorId, Guid? assigneeUserId, int expectedVersion)
-    {
-        if (!Permissions.HasPermission(userId, Constants.Permissions.MANAGE_ERRORS))
-        {
-            return OperationResult<ErrorRecord>.Fail(Reasons.FORBIDDEN);
-        }
-
-        return Change(userId, errorId, expectedVersion, (error, now) =>
-        {
-            if (!ErrorLifecycle.CanAssign(error.Status))
-            {
-                return Reasons.FINAL_STATE;
-            }
-
-            var assigneeName = string.Empty;
-            if (assigneeUserId is not null)
-            {
-                // the assignee must be able to work on errors (AC-38)
-                if (!Permissions.HasPermission(assigneeUserId.Value, Constants.Permissions.MANAGE_ERRORS))
-                {
-                    return Reasons.INVALID_ASSIGNEE;
-                }
-
-                assigneeName = GetUserName(assigneeUserId.Value);
-            }
-
-            var userName = GetUserName(userId);
-            error.AddEvent(ErrorEventTypes.ASSIGNED, userId, userName, now, fromValue: NameOrNone(error.AssigneeName), toValue: NameOrNone(assigneeName));
-            error.AssigneeUserId = assigneeUserId;
-            error.AssigneeName = assigneeName;
-            return null;
-        }, true);
+        return Change(userId, errorId, expectedVersion, (error, now) => ApplyStatusAction(error, ErrorAction.Resolve, text, userId, now), true);
     }
 
     /// <summary>
-    /// The ticket of the error (ticketing module) changed: the error takes over the ticket number, the status of the ticket and its assignee, and its
-    /// own status follows the ticket (<see cref="TicketStatusMapping"/>). No user does this, so there is no permission check; the change is written to the history
-    /// with the actor "Ticketing". Returns false when the error is unknown, final, or already as the ticket says.
+    /// The ticket of the error (ticketing module) was read: the error takes over the ticket (id and number) when it has none yet, and is resolved when the ticket is
+    /// done (<see cref="MergeTicket"/>). Nothing else of the ticket is copied: its status is read from the ticketing module when it is needed. No user does this, so there is no
+    /// permission check; the change is written to the history with the actor "Ticketing". Returns false when the error is unknown, ended, or already as the ticket says.
     /// </summary>
     public bool ApplyTicket(Guid errorId, TicketSnapshot ticket)
     {
@@ -500,8 +445,8 @@ public class ErrorService : INotificationStateStore
     }
 
     /// <summary>
-    /// The ticket of the error is gone from the ticketing module (it deletes a ticket when it archives it): the history says so, the ticket status is "Archived" and
-    /// the error is resolved. Checked again under the lock of the error. Returns false when the error is unknown, resolved, final or linked to another ticket.
+    /// The ticket of the error is gone from the ticketing module (it deletes a ticket when it archives it): the history says so and the error is resolved. Checked again under the
+    /// lock of the error. Returns false when the error is unknown, ended or linked to another ticket.
     /// </summary>
     public bool ApplyTicketGone(Guid errorId, Guid ticketGuid, string ticketNumber)
     {
@@ -514,49 +459,42 @@ public class ErrorService : INotificationStateStore
         return result.Successful;
     }
 
+    /// <summary>
+    /// The status of a ticket of an error changed in the ticketing module (Open ↔ InProgress, or the ticket is gone): the pages of the reporter and the managers get the error again,
+    /// so the button of the operator page and the ticket status of the detail follow. The error itself is not written (its version stays).
+    /// </summary>
+    public void RefreshTicket(Guid ticketGuid)
+    {
+        foreach (var error in Index.GetByTicket(ticketGuid).Where(e => ErrorLifecycle.IsActive(e.Status)))
+        {
+            Notify(error, ErrorChangeType.Refreshed);
+        }
+    }
+
     private static string? MergeTicketGone(ErrorRecord error, Guid ticketGuid, string ticketNumber, long now)
     {
-        if (error.TicketGuid != ticketGuid || string.Equals(error.TicketStatus, TicketStatuses.ARCHIVED, StringComparison.Ordinal) || ErrorLifecycle.IsFinal(error.Status))
+        if (error.TicketGuid != ticketGuid || ErrorLifecycle.IsEnded(error.Status))
         {
             return NOTHING_TO_DO;
         }
 
         // the status change comes last: the notification of a change follows the LAST event of the history
         error.AddEvent(ErrorEventTypes.TICKET_REMOVED, Guid.Empty, TICKETING_ACTOR_NAME, now, text: ticketNumber);
-        var previousTicketStatus = error.TicketStatus;
-        error.TicketStatus = TicketStatuses.ARCHIVED;
-
-        // an error that is resolved already stays as it is, and so does one that a manager reopened after the ticket had said Done (the ticket said it before it vanished)
-        var ticketWasDone = string.Equals(previousTicketStatus, TicketStatuses.DONE, StringComparison.Ordinal);
-        if (error.Status == ErrorStatus.Resolved || ticketWasDone)
-        {
-            return null;
-        }
-
-        error.AddEvent(ErrorEventTypes.STATUS_CHANGED, Guid.Empty, TICKETING_ACTOR_NAME, now, "Ticket", error.Status.ToWire(), ErrorStatus.Resolved.ToWire(), ticketNumber);
-        error.Status = ErrorStatus.Resolved;
+        ResolveByTicket(error, now, ticketNumber);
         return null;
     }
 
-    private string? MergeTicket(ErrorRecord error, TicketSnapshot ticket, long now)
+    private static string? MergeTicket(ErrorRecord error, TicketSnapshot ticket, long now)
     {
-        if (ErrorLifecycle.IsFinal(error.Status))
+        // an error that ended stays as it is, also when its ticket is opened again (Done → Open, AC-14)
+        if (ErrorLifecycle.IsEnded(error.Status))
         {
             return NOTHING_TO_DO;
         }
 
-        // the ticket drives the status of the error only when the TICKET changes: a manager who reopens the error is not overruled by a ticket that stays as it is
-        // (the assignee of the TICKET is compared with the one seen last time, not with the assignee of the error, which a manager may have set in EMT;
-        // an error saved before that was recorded just takes the assignee of the ticket as seen, without a status change)
-        var linkChanged = error.TicketGuid != ticket.TicketGuid;
-        var assigneeSeen = error.TicketAssigneeKnown && !linkChanged;
-        var ticketAssigneeChanged = !assigneeSeen || error.TicketAssigneeUserId != ticket.AssigneeUserId;
-        var ticketChanged = linkChanged
-            || !string.Equals(error.TicketStatus, ticket.Status, StringComparison.Ordinal)
-            || (assigneeSeen && ticketAssigneeChanged);
         var changed = false;
 
-        // the history first says that there is a ticket, then what it did: the notification of a change follows the LAST event of the history
+        // the history first says that there is a ticket, then what it did
         if (error.TicketGuid != ticket.TicketGuid)
         {
             error.AddEvent(ErrorEventTypes.TICKET_LINKED, Guid.Empty, TICKETING_ACTOR_NAME, now, text: ticket.TicketNumber);
@@ -565,104 +503,26 @@ public class ErrorService : INotificationStateStore
             changed = true;
         }
 
-        if (!string.Equals(error.TicketStatus, ticket.Status, StringComparison.Ordinal))
+        if (string.Equals(ticket.Status, TicketStatuses.DONE, StringComparison.Ordinal))
         {
-            error.TicketStatus = ticket.Status;
-            changed = true;
-        }
-
-        var target = ticketChanged ? TicketStatusMapping.GetTarget(error.Status, ticket.Status, ticket.AssigneeUserId is not null) : null;
-        if (target is not null)
-        {
-            error.AddEvent(ErrorEventTypes.STATUS_CHANGED, Guid.Empty, TICKETING_ACTOR_NAME, now, "Ticket", error.Status.ToWire(), target.Value.ToWire(), ticket.TicketNumber);
-            error.Status = target.Value;
-            changed = true;
-        }
-
-        // the assignment comes last: the new assignee is told "assigned to you", the reporter who the handler is
-        if (ticketAssigneeChanged && error.AssigneeUserId != ticket.AssigneeUserId && (assigneeSeen || ticket.AssigneeUserId is not null))
-        {
-            var assigneeName = ticket.AssigneeUserId is Guid assignee ? GetUserName(assignee) : string.Empty;
-            error.AddEvent(ErrorEventTypes.ASSIGNED, Guid.Empty, TICKETING_ACTOR_NAME, now, fromValue: NameOrNone(error.AssigneeName), toValue: NameOrNone(assigneeName));
-            error.AssigneeUserId = ticket.AssigneeUserId;
-            error.AssigneeName = assigneeName;
-            changed = true;
-        }
-
-        if (!error.TicketAssigneeKnown || error.TicketAssigneeUserId != ticket.AssigneeUserId)
-        {
-            error.TicketAssigneeUserId = ticket.AssigneeUserId;
-            error.TicketAssigneeKnown = true;
+            ResolveByTicket(error, now, ticket.TicketNumber);
             changed = true;
         }
 
         return changed ? null : NOTHING_TO_DO;
     }
 
-    public OperationResult<ErrorRecord> ChangeSeverity(Guid userId, Guid errorId, string? severity, int expectedVersion)
+    /// <summary>The ticket resolves the error (it is done, or it is gone): the actor is the ticketing module.</summary>
+    private static void ResolveByTicket(ErrorRecord error, long now, string ticketNumber)
     {
-        if (!Permissions.HasPermission(userId, Constants.Permissions.MANAGE_ERRORS))
-        {
-            return OperationResult<ErrorRecord>.Fail(Reasons.FORBIDDEN);
-        }
-
-        if (!ErrorEnumExtensions.TryParseSeverity(severity, out var newSeverity))
-        {
-            return OperationResult<ErrorRecord>.Invalid([new ValidationError("Severity", ValidationKeys.INVALID)]);
-        }
-
-        return Change(userId, errorId, expectedVersion, (error, now) =>
-        {
-            if (!ErrorLifecycle.CanAddNoteOrChangeSeverity(error.Status))
-            {
-                return Reasons.FINAL_STATE;
-            }
-
-            error.AddEvent(ErrorEventTypes.SEVERITY_CHANGED, userId, GetUserName(userId), now, fromValue: error.Severity.ToWire(), toValue: newSeverity.ToWire());
-            error.Severity = newSeverity;
-            return null;
-        }, true);
+        error.AddEvent(ErrorEventTypes.STATUS_CHANGED, Guid.Empty, TICKETING_ACTOR_NAME, now, "Ticket", error.Status.ToWire(), ErrorStatus.Resolved.ToWire(), ticketNumber);
+        error.Status = ErrorStatus.Resolved;
+        error.FinalizedAt = now;
     }
 
-    /// <summary>Adds a note. A note does not change the version of the error, so nobody gets a conflict because of a note.</summary>
-    public OperationResult<ErrorRecord> AddNote(Guid userId, Guid errorId, string? text)
-    {
-        if (!Permissions.HasPermission(userId, Constants.Permissions.MANAGE_ERRORS))
-        {
-            return OperationResult<ErrorRecord>.Fail(Reasons.FORBIDDEN);
-        }
-
-        var errors = ErrorReportValidator.ValidateText(text, true, Constants.Limits.MAX_NOTE_LENGTH);
-        if (errors.Count > 0)
-        {
-            return OperationResult<ErrorRecord>.Invalid(errors);
-        }
-
-        return Change(userId, errorId, null, (error, now) =>
-        {
-            if (!ErrorLifecycle.CanAddNoteOrChangeSeverity(error.Status))
-            {
-                return Reasons.FINAL_STATE;
-            }
-
-            error.AddEvent(ErrorEventTypes.NOTE_ADDED, userId, GetUserName(userId), now, text: text!.Trim());
-            return null;
-        }, false);
-    }
-
-    public OperationResult<List<EmtUser>> GetAssignableUsers(Guid userId)
-    {
-        if (!Permissions.HasPermission(userId, Constants.Permissions.MANAGE_ERRORS))
-        {
-            return OperationResult<List<EmtUser>>.Fail(Reasons.FORBIDDEN);
-        }
-
-        return OperationResult<List<EmtUser>>.Ok(Permissions.GetUsersWithPermissionDetails(Constants.Permissions.MANAGE_ERRORS));
-    }
-
-    /// <summary>The text is mandatory for resolve, reopen, reject and cancel (BR-12, BR-13); for every action it is limited in length.</summary>
-    private static List<ValidationError> ValidateActionText(ErrorAction action, string? text) =>
-        ErrorReportValidator.ValidateText(text, ErrorLifecycle.RequiresText(action), Constants.Limits.MAX_NOTE_LENGTH);
+    /// <summary>The text of an action is optional; it is limited in length.</summary>
+    private static List<ValidationError> ValidateActionText(string? text) =>
+        ErrorReportValidator.ValidateText(text, false, Constants.Limits.MAX_NOTE_LENGTH);
 
     private string? ApplyStatusAction(ErrorRecord error, ErrorAction action, string? text, Guid userId, long now)
     {
@@ -673,7 +533,7 @@ public class ErrorService : INotificationStateStore
 
         error.AddEvent(ErrorEventTypes.STATUS_CHANGED, userId, GetUserName(userId), now, action.ToWire(), error.Status.ToWire(), target.ToWire(), string.IsNullOrWhiteSpace(text) ? null : text.Trim());
         error.Status = target;
-        error.FinalizedAt = ErrorLifecycle.IsFinal(target) ? now : 0;
+        error.FinalizedAt = now;
         return null;
     }
 
@@ -700,7 +560,8 @@ public class ErrorService : INotificationStateStore
             var refusal = mutate(updated, now);
             if (refusal is not null)
             {
-                return OperationResult<ErrorRecord>.Fail(refusal);
+                // "has a ticket" is refused to the reporter of the error: the reply carries the error as it is now, so the operator page shows the ticket state
+                return string.Equals(refusal, Reasons.HAS_TICKET, StringComparison.Ordinal) ? OperationResult<ErrorRecord>.Fail(refusal, current) : OperationResult<ErrorRecord>.Fail(refusal);
             }
 
             // a change that adds no event to the history (only bookkeeping of the ticket) keeps the version, so nobody who has the error open gets a conflict, and is no news for the notifications
@@ -728,8 +589,6 @@ public class ErrorService : INotificationStateStore
     }
 
     private string GetUserName(Guid userId) => Permissions.TryGetDisplayName(userId, out var name) ? name : userId.ToString();
-
-    private static string NameOrNone(string name) => name.Length == 0 ? "-" : name;
 
     private void Notify(ErrorRecord error, ErrorChangeType changeType)
     {

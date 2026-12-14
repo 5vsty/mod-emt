@@ -25,6 +25,9 @@ internal class FakeIlp : IClientController
     public List<ChangeRequest> Sent { get; } = [];
     public ExecutionResponse Response { get; set; } = ExecutionResponse.SUCCEEDED;
 
+    /// <summary>When set, reading and writing throw it, as the client controller does when its connection fails.</summary>
+    public Exception? Failure { get; set; }
+
     public void Put(IBaseState state)
     {
         _ = state.GetChanges();
@@ -33,6 +36,11 @@ internal class FakeIlp : IClientController
 
     public bool TryGetState(string key, [NotNullWhen(true)] out IBaseState? state)
     {
+        if (Failure is not null)
+        {
+            throw Failure;
+        }
+
         state = Resolve(key)?.Clone();
         return state is not null;
     }
@@ -75,6 +83,11 @@ internal class FakeIlp : IClientController
 
     public ExecutionResponse SendChangeRequest(ChangeRequest changeRequest)
     {
+        if (Failure is not null)
+        {
+            throw Failure;
+        }
+
         Sent.Add(changeRequest);
 
         // The real client controller merges the changes first and rejects the request when that fails (ClientController.SendChangeRequest).

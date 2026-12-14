@@ -20,4 +20,7 @@ public interface INotificationStateStore
 
     /// <summary>Writes the ids of the active notifications of the error (separated by ';') and the state without counting it as a change of the error.</summary>
     bool TrySetNotification(Guid errorId, string notificationIds, string state);
+
+    /// <summary>The ids of the errors that have ended and still have active notifications (for the sweep that archives what was missed, FEATURE-2026-007 FR-B3).</summary>
+    IReadOnlyList<Guid> GetEndedWithNotifications();
 }

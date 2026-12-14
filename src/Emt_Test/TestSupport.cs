@@ -237,6 +237,9 @@ internal class TestEnvironment
     public FakeSettingsStorage SettingsStorage { get; } = new();
     public FakeLocationSource LocationSource { get; } = new();
     public FakePushSender Sender { get; } = new();
+
+    /// <summary>Ticket id → status as the ticketing module has it now (what the TicketWatcher snapshot says); the services read it through TicketStatusOf.</summary>
+    public Dictionary<Guid, string> TicketStatuses { get; } = new();
     public RecordingObserver Observer { get; } = new();
 
     public EmtPermissionService Permissions { get; private set; } = null!;
@@ -297,9 +300,9 @@ internal class TestEnvironment
         Assert.IsTrue(Catalog.Initialize(Clock.UtcNowMs));
 
         Locations = new LocationProvider(LocationSource, [], TimeSpan.FromMinutes(10));
-        Errors = new ErrorService(Store, Index, Sequence, Catalog, Locations, Permissions, Clock);
+        Errors = new ErrorService(Store, Index, Sequence, Catalog, Locations, Permissions, Clock) { TicketStatusOf = ReadTicketStatus };
         Errors.AddObserver(Observer);
-        Push = new ErrorPushService(Sender, Permissions);
+        Push = new ErrorPushService(Sender, Permissions) { TicketStatusOf = ReadTicketStatus };
         Errors.AddObserver(Push);
         MyErrors = new MyErrorsTables(Fes, Permissions, Index, Clock, new Translations("none"), 1000);
         Errors.AddObserver(MyErrors);
@@ -309,6 +312,19 @@ internal class TestEnvironment
         ScanCode = EnsureCode("SCAN-01", "Scanner liest nicht", Severity.Warning, true);
         GenCode = EnsureCode("GEN-01", "Geraet antwortet nicht", Severity.Error, true);
         InactiveCode = EnsureCode("GEN-02", "Alt", Severity.Info, false);
+    }
+
+    private string ReadTicketStatus(Guid ticketGuid) => TicketStatuses.TryGetValue(ticketGuid, out var status) ? status : string.Empty;
+
+    /// <summary>An error as the versions before FEATURE-2026-007 left it: the status is written directly (ACKNOWLEDGED, IN_PROGRESS, CLOSED, REJECTED cannot be reached any more).</summary>
+    public ErrorRecord SetLegacyStatus(ErrorRecord error, ErrorStatus status, long finalizedAt = 0)
+    {
+        var legacy = error.Clone();
+        legacy.Status = status;
+        legacy.FinalizedAt = finalizedAt;
+        Assert.IsTrue(Store.TryUpdate(legacy));
+        Index.Set(legacy);
+        return legacy;
     }
 
     public Guid EnsureCode(string code, string title, Severity severity, bool active)

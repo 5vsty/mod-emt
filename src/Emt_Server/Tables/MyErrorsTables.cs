@@ -15,7 +15,7 @@ namespace FSDEV.MOD.Emt.Emt_Server.Tables;
 /// <summary>
 /// The "my errors" list of the report page as an AMF table. AMF tables do not filter rows per user, so every reporter gets an own
 /// table: its model id is derived from the user id, only that user may query it, and it holds the same errors as funcGetMyErrors
-/// (open, resolved, or final since at most <see cref="Constants.Limits.MY_ERRORS_RECENT_DAYS"/> days). A table is created when the
+/// (active, or ended since at most <see cref="Constants.Limits.MY_ERRORS_RECENT_DAYS"/> days). A table is created when the
 /// user first asks for it and is updated whenever one of the user's errors changes.
 /// </summary>
 public class MyErrorsTables : IErrorObserver
@@ -23,6 +23,66 @@ public class MyErrorsTables : IErrorObserver
     private const string LOG_PREFIX = $"[{nameof(MyErrorsTables)}]";
     private const string MODEL_ID_SEED = "FSDEV.MOD.Emt.MyErrors:";
 
+    public const string ERROR_NUMBER = "ErrorNumber";
+    public const string NUMBER = "Number";
+    public const string REPORTED_AT = "ReportedAt";
+    public const string LOCATION_PATH = "LocationPath";
+
+    /// <summary>The name of the workstation the reporter was at (its code without a name); the place for an error without one.</summary>
+    public const string WORKSTATION = "Workstation";
+    public const string ERROR_CODE = "ErrorCode";
+    public const string CODE_TITLE = "CodeTitle";
+    public const string SEVERITY = "Severity";
+    public const string STATUS = "Status";
+    public const string REPORTER_NAME = "ReporterName";
+    public const string ASSIGNEE_NAME = "AssigneeName";
+
+    /// <summary>The number of the ticket of the ticketing module that handles the error.</summary>
+    public const string TICKET_NUMBER = "TicketNumber";
+
+    /// <summary>The newest remark of the handling side (resolve text); the page shows it as "Anmerkung".</summary>
+    public const string NOTE = "Note";
+    public const string NO_VALUE = "-";
+
+    public static List<ColumnDefinitionAttribute> GetColumns() =>
+    [
+        new(true, ERROR_NUMBER),
+        new(false, NUMBER, true),
+        new(true, REPORTED_AT, true, false, CsvExportFormat.DateTime),
+        new(true, LOCATION_PATH),
+        new(true, WORKSTATION),
+        new(true, ERROR_CODE),
+        new(true, CODE_TITLE),
+        new(true, SEVERITY),
+        new(true, STATUS),
+        new(true, REPORTER_NAME),
+        new(true, ASSIGNEE_NAME),
+        new(true, TICKET_NUMBER),
+        new(true, NOTE),
+    ];
+
+    public static Dictionary<string, object> ToRow(ErrorRecord error) => new()
+    {
+        [ERROR_NUMBER] = error.ErrorNumber,
+        [NUMBER] = error.Number,
+        [REPORTED_AT] = error.ReportedAt,
+        [LOCATION_PATH] = Text(error.LocationPath),
+        [WORKSTATION] = Text(GetWorkstationOrPlace(error)),
+        [ERROR_CODE] = error.ErrorCode,
+        [CODE_TITLE] = error.CodeTitle,
+        [SEVERITY] = error.Severity.ToWire(),
+        [STATUS] = error.Status.ToWire(),
+        [REPORTER_NAME] = Text(error.ReporterName),
+        [ASSIGNEE_NAME] = Text(error.AssigneeName),
+        [TICKET_NUMBER] = Text(error.TicketNumber),
+        [NOTE] = Text(error.GetLatestNote()),
+    };
+
+    /// <summary>Every column has a filter that offers the values of the rows: a value that is not set is a dash, so the filter does not offer an empty entry.</summary>
+    private static string Text(string value) => value.Length == 0 ? NO_VALUE : value;
+
+    private static string GetWorkstationOrPlace(ErrorRecord error) =>
+        error.WorkstationName.Length > 0 ? error.WorkstationName : error.WorkstationCode.Length > 0 ? error.WorkstationCode : error.LocationPath;
     private readonly IClient FesClient;
     private readonly EmtPermissionService Permissions;
     private readonly ErrorIndex Index;
@@ -65,7 +125,7 @@ public class MyErrorsTables : IErrorObserver
             if (!TablesByUser.TryGetValue(userId, out var table))
             {
                 var ownerOnly = new AuthorizingFesClient(FesClient, modelId, requester => requester == userId && Permissions.HasPermission(requester, Constants.Permissions.REPORT_ERRORS));
-                if (!ManualDictTable.TryCreateManualTable(modelId, ErrorListTable.GetColumns(), ownerOnly, Translations, out var created))
+                if (!ManualDictTable.TryCreateManualTable(modelId, GetColumns(), ownerOnly, Translations, out var created))
                 {
                     Logging.Log(LogLevel.Error, $"{LOG_PREFIX} Could not create the table of user {userId}");
                     return false;
@@ -109,7 +169,7 @@ public class MyErrorsTables : IErrorObserver
 
         foreach (var error in errors)
         {
-            var row = ErrorListTable.ToRow(error);
+            var row = ToRow(error);
             var saved = table.ContainsRow(error.Id) ? table.TryUpdateRow(error.Id, row) : table.TryAddRow(error.Id, row);
             if (saved)
             {

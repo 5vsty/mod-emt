@@ -46,22 +46,49 @@ public class LocationSwitchTests
     }
 
     [TestMethod]
-    public void Location_stays_mandatory_by_default()
+    public void Location_is_optional_and_the_form_asks_none_also_when_the_switch_is_on()
+    {
+        // FEATURE-2026-007 (OQ-A8, FR-A6): the operator page sends no location; the workstation feature is off here (no scope), so the user is in scope All
+        var env = new TestEnvironment();
+        var calls = env.LocationSource.Calls;
+
+        var form = env.Errors.GetReportFormData(TestEnvironment.Anna);
+        Assert.IsTrue(form.Successful, form.Reason);
+        Assert.IsFalse(form.Value!.LocationEnabled);
+        Assert.AreEqual(0, form.Value.Locations.Count);
+        Assert.AreEqual(calls, env.LocationSource.Calls, "the structure is not read for the form");
+
+        var result = env.Errors.Submit(TestEnvironment.Anna, Guid.NewGuid(), null, env.ScanCode, "x");
+        Assert.IsTrue(result.Successful, result.Reason);
+        Assert.AreEqual(string.Empty, result.Value!.Error.LocationId);
+        Assert.AreEqual(string.Empty, result.Value.Error.LocationPath);
+        Assert.AreEqual(calls, env.LocationSource.Calls, "no LocationId sent: the structure is not read");
+    }
+
+    [TestMethod]
+    public void A_valid_location_id_that_is_still_sent_is_used_and_an_invalid_or_unreadable_one_is_ignored()
     {
         var env = new TestEnvironment();
 
-        var result = env.Errors.Submit(TestEnvironment.Anna, Guid.NewGuid(), null, env.ScanCode, "x");
+        var valid = env.Errors.Submit(TestEnvironment.Anna, Guid.NewGuid(), TestEnvironment.Hall2, env.ScanCode, "x");
+        Assert.AreEqual("Hall 2 / Versand", valid.Value!.Error.LocationPath);
 
-        Assert.IsFalse(result.Successful);
-        Assert.IsTrue(result.ValidationErrors.Any(error => error.Field == "LocationId" && error.MessageKey == ValidationKeys.REQUIRED));
-        Assert.IsTrue(env.Errors.GetReportFormData(TestEnvironment.Anna).Value!.LocationEnabled);
+        var invalid = env.Errors.Submit(TestEnvironment.Anna, Guid.NewGuid(), Guid.NewGuid().ToString(), env.ScanCode, "x");
+        Assert.IsTrue(invalid.Successful, invalid.Reason);
+        Assert.AreEqual(string.Empty, invalid.Value!.Error.LocationPath);
+
+        env.LocationSource.Available = false;
+        env.Build();
+        var unreadable = env.Errors.Submit(TestEnvironment.Anna, Guid.NewGuid(), TestEnvironment.Hall1, env.ScanCode, "x");
+        Assert.IsTrue(unreadable.Successful, unreadable.Reason);
+        Assert.AreEqual(string.Empty, unreadable.Value!.Error.LocationPath);
     }
 
     [TestMethod]
     public void Validator_only_requires_the_location_when_asked_to()
     {
-        var required = ErrorReportValidator.Validate(null, Guid.NewGuid(), false, "x");
-        var notRequired = ErrorReportValidator.Validate(null, Guid.NewGuid(), false, "x", locationRequired: false);
+        var required = ErrorReportValidator.Validate(null, Guid.NewGuid(), "x");
+        var notRequired = ErrorReportValidator.Validate(null, Guid.NewGuid(), "x", locationRequired: false);
 
         Assert.IsTrue(required.Any(error => error.Field == "LocationId"));
         Assert.IsFalse(notRequired.Any(error => error.Field == "LocationId"));

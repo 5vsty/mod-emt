@@ -18,9 +18,9 @@ public static class ValidationKeys
 public static class ErrorReportValidator
 {
     /// <summary>
-    /// Validates a report (FR-07..FR-09). <paramref name="isOtherCode"/> makes the description mandatory (BR-22).
+    /// Validates a report (FR-07..FR-09). The description is optional for every code, the "other" code included (FEATURE-2026-007, FR-A7).
     /// </summary>
-    public static List<ValidationError> Validate(string? locationId, Guid errorCodeId, bool isOtherCode, string? description, bool locationRequired = true)
+    public static List<ValidationError> Validate(string? locationId, Guid errorCodeId, string? description, bool locationRequired = true)
     {
         var errors = new List<ValidationError>();
 
@@ -32,11 +32,6 @@ public static class ErrorReportValidator
         if (errorCodeId == Guid.Empty)
         {
             errors.Add(new("ErrorCodeId", ValidationKeys.REQUIRED));
-        }
-
-        if (isOtherCode && string.IsNullOrWhiteSpace(description))
-        {
-            errors.Add(new("Description", ValidationKeys.REQUIRED));
         }
 
         if (description is not null && description.Length > Constants.Limits.MAX_DESCRIPTION_LENGTH)

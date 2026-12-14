@@ -19,14 +19,11 @@ public enum Severity
     Critical,
 }
 
+/// <summary>What a user may do with an error (AllowedActions of the detail response): create a ticket and resolve (error manager), cancel (the reporter).</summary>
 public enum ErrorAction
 {
-    Acknowledge,
-    StartProgress,
+    CreateTicket,
     Resolve,
-    Reopen,
-    Close,
-    Reject,
     Cancel,
 }
 
@@ -84,19 +81,4 @@ public static class ErrorEnumExtensions
     }
 
     public static string ToWire(this ErrorAction action) => action.ToString();
-
-    public static bool TryParseAction(string? value, out ErrorAction action)
-    {
-        foreach (var candidate in Enum.GetValues<ErrorAction>())
-        {
-            if (candidate.ToString() == value)
-            {
-                action = candidate;
-                return true;
-            }
-        }
-
-        action = default;
-        return false;
-    }
 }

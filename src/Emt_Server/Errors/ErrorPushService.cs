@@ -13,6 +13,9 @@ public class ErrorPushService : IErrorObserver
     private readonly IPushSender Sender;
     private readonly EmtPermissionService Permissions;
 
+    /// <summary>Ticket id → status of the ticket as the ticketing module has it; the summary of an error carries it (TicketStatus, ButtonState). null = no ticketing.</summary>
+    public Func<Guid, string>? TicketStatusOf { get; set; }
+
     public ErrorPushService(IPushSender sender, EmtPermissionService permissions)
     {
         Sender = sender;
@@ -42,7 +45,7 @@ public class ErrorPushService : IErrorObserver
                 [Constants.Frontend.Push.ERROR_CHANGED] = error.Id.ToString(),
                 ["ErrorId"] = error.Id.ToString(),
                 ["ChangeType"] = (changeType == ErrorChangeType.Refreshed ? ErrorChangeType.Updated : changeType).ToString(),
-                ["Error"] = error.ToSummaryJson(),
+                ["Error"] = error.ToSummaryJson(false, error.GetTicketStatus(TicketStatusOf)),
             }
         });
     }

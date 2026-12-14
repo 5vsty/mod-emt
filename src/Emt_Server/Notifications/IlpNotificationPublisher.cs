@@ -1,5 +1,11 @@
 using FSDEV.Common.Logger;
 using FSDEV.ILP.Intralogistikplattform.SystemState.Client;
+using FSDEV.ILP.Intralogistikplattform.SystemState;
+using FSDEV.ILP.Intralogistikplattform.SystemState.Messages;
+using FSDEV.ILP.Intralogistikplattform.SystemState.States;
+using FSDEV.ILP.Intralogistikplattform.SystemState.States.CollectionStates;
+using FSDEV.ILP.Intralogistikplattform.SystemState.States.PrimitiveStates;
+using FSDEV.ILP.Intralogistikplattform.SystemState_Client.Helpers;
 using FSDEV.MOD.Emt.Emt.Domain;
 using FSDEV.MOD.Notifications.Notifications;
 using FSDEV.MOD.Notifications.Notifications_Client;
@@ -18,14 +24,13 @@ public class IlpNotificationPublisher : INotificationPublisher
     private const string LOG_PREFIX = $"[{nameof(IlpNotificationPublisher)}]";
     private const string TYPE_PREFIX = "EMT_NOTIF_";
     private const string INSTRUCTIONS_KEY = "EMT_NOTIFICATION_INSTRUCTIONS";
-    private const string OK_KEY = "OK";
-    private const string OK_LABEL = "EMT_NOTIFICATION_OK";
     private const string OPEN_KEY = "OPEN";
     private const string OPEN_LABEL = "EMT_NOTIFICATION_OPEN";
     private const string SEVERITY_INFO = "INFO";
     private const string SEVERITY_WARNING = "WARN";
     private const string SEVERITY_ERROR = "ERR";
 
+    private static readonly string[] LegacyKinds = ["ASSIGNED", "ASSIGNEE_CHANGED", "STATUS_CHANGED", "NOTE_ADDED", "SEVERITY_CHANGED"];
     private static readonly string[] CustomFieldNames = ["ErrorNumber", "ErrorCode", "CodeTitle", "CodeTitle_de", "CodeTitle_en", "LocationPath", "ActorName", "Detail", "Detail_de", "Detail_en", "Severity"];
 
     private readonly IClientController Ilp;
@@ -34,7 +39,15 @@ public class IlpNotificationPublisher : INotificationPublisher
     private readonly object ClientLock = new();
     private readonly HashSet<string> KnownTypes = [];
 
+    /// <summary>Types whose stored buttons are read again by <see cref="CheckStoredButtons"/>, with the number of checks so far (D-01). Not cleared with the client: it is about ILP.</summary>
+    private readonly Dictionary<string, int> ButtonsToCheck = [];
+
+    internal const int MAX_BUTTON_CHECKS = 30;
+
     private Notifications_Client? Client;
+
+    /// <summary>true while the buttons of the existing types are registered on the current client: a new client (after a failure) knows no action.</summary>
+    private bool TypesRegistered;
 
     public IlpNotificationPublisher(IClientController ilp, string applicationName, Guid facilityId)
     {
@@ -42,9 +55,6 @@ public class IlpNotificationPublisher : INotificationPublisher
         ApplicationName = applicationName;
         FacilityId = facilityId;
     }
-
-    /// <summary>Called with the error and the notification when a recipient pressed "OK" and the notification was moved to the history.</summary>
-    public Action<Guid, Guid>? Dismissed { get; set; }
 
     /// <summary>Called with the user and the error when a recipient pressed "Open": the page of the user opens the error.</summary>
     public Action<Guid, Guid>? OpenRequested { get; set; }
@@ -87,8 +97,8 @@ public class IlpNotificationPublisher : INotificationPublisher
             ["LocationPath"] = GetLocationText(error),
             ["ActorName"] = actorName,
             ["Detail"] = message.Detail,
-            ["Detail_de"] = NotificationTexts.Detail(message.Kind, message.Detail, true),
-            ["Detail_en"] = NotificationTexts.Detail(message.Kind, message.Detail, false),
+            ["Detail_de"] = message.Detail,
+            ["Detail_en"] = message.Detail,
             ["Severity"] = error.Severity.ToWire(),
         };
 
@@ -137,7 +147,8 @@ public class IlpNotificationPublisher : INotificationPublisher
                 identifiers.Add(GetTypeIdentifier(NotificationKinds.NEW_ERROR, severity));
             }
 
-            foreach (var kind in new[] { NotificationKinds.ASSIGNED, NotificationKinds.ASSIGNEE_CHANGED, NotificationKinds.STATUS_CHANGED, NotificationKinds.NOTE_ADDED, NotificationKinds.SEVERITY_CHANGED })
+            // the types of the notifications of earlier versions (assigned, status, note, severity) still have notifications that people open (their buttons work, FEATURE-2026-007 creates no new ones)
+            foreach (var kind in LegacyKinds)
             {
                 identifiers.Add(GetTypeIdentifier(kind, Severity.Info));
             }
@@ -147,6 +158,7 @@ public class IlpNotificationPublisher : INotificationPublisher
             {
                 if (client.NotificationTypeExists(identifier))
                 {
+                    RewriteStoredButtonsAndRemember(identifier);
                     client.TryRegisterButtons(identifier, CreateButtons());
                     _ = KnownTypes.Add(identifier);
                     registered++;
@@ -154,7 +166,23 @@ public class IlpNotificationPublisher : INotificationPublisher
             }
 
             Logging.Log(LogLevel.Info, $"{LOG_PREFIX} The buttons of {registered} existing notification types are active");
+            TypesRegistered = true;
             return true;
+        }
+    }
+
+    /// <summary>
+    /// false when the buttons of the existing types must be registered (again): at the start, and after the client was dropped because a call failed;
+    /// the new client has no action, so a click on an older notification would do nothing (FEATURE-2026-007 critic round 2).
+    /// </summary>
+    public bool ExistingTypesRegistered
+    {
+        get
+        {
+            lock (ClientLock)
+            {
+                return TypesRegistered && Client is not null;
+            }
         }
     }
 
@@ -213,6 +241,7 @@ public class IlpNotificationPublisher : INotificationPublisher
         {
             Client = null;
             KnownTypes.Clear();
+            TypesRegistered = false;
         }
     }
 
@@ -240,7 +269,8 @@ public class IlpNotificationPublisher : INotificationPublisher
             }
             else
             {
-                // the type of an earlier run: the actions of its buttons are only known to the application that is running now
+                // the type of an earlier run: the actions of its buttons are only known to the application that is running now, and it may still store the OK button of an earlier version
+                RewriteStoredButtonsAndRemember(identifier);
                 client.TryRegisterButtons(identifier, buttons);
             }
 
@@ -249,11 +279,136 @@ public class IlpNotificationPublisher : INotificationPublisher
         }
     }
 
-    private List<ActionButton> CreateButtons() => [new(OPEN_KEY, OPEN_LABEL, HandleOpen), new(OK_KEY, OK_LABEL, OnOkPressed)];
+    internal List<ActionButton> CreateButtons() => [new(OPEN_KEY, OPEN_LABEL, HandleOpen)];
 
     /// <summary>
-    /// "Open" (also what a click on the row presses, config ActiveNotifications.RowClickButton) asks the page of the recipient to open the error and moves the
-    /// notification to the history: the notification has done its job. Nobody can open an error with the notification of somebody else.
+    /// A notification type that an earlier version created stores the buttons Open and OK; the Notifications module shows what is stored, so the OK button would still be there
+    /// (FEATURE-2026-007 FR-B2: a notification is not hidden by reading it). The stored buttons are rewritten to Open only, in the format of the Notifications client:
+    /// the entry of the type (NOTIFICATION_TYPES_JSON/identifier) gets a new list of buttons and only that entry is sent, as the Notifications module changes a type
+    /// (SeverityLevelMessageHandler); id, message, instructions, severity, notes and custom fields stay. Nothing is written when the stored buttons are the right ones,
+    /// so a start without a change writes nothing. <paramref name="written"/> tells that a change request was sent: whether it reached the type is only seen by reading
+    /// it again later (<see cref="CheckStoredButtons"/>). A failure is only logged: the notification works, it just shows the old button.
+    /// </summary>
+    internal bool TryRewriteStoredButtons(string identifier) => TryRewriteStoredButtons(identifier, out _);
+
+    internal bool TryRewriteStoredButtons(string identifier, out bool written)
+    {
+        written = false;
+
+        // FEATURE-2026-007 D-01: the whole types dictionary was sent before. After the rewrite of the WARNING type the rewrite of the ERROR type, sent right after it
+        // from the same start, did not reach ILP (the type kept OPEN + OK). The entry of the one type is sent now, and the result is checked again in the background.
+        var typePath = $"{NotificationConstants.Ilp.Paths.NOTIFICATION_TYPES_JSON}/{identifier}";
+        if (!Ilp.TryGetState(typePath, out var typeState) || typeState is not DictionaryState<StringState, IBaseState> typeDict || !typeDict.TryGetList(NotificationConstants.NotificationType.BUTTONS, out var stored))
+        {
+            return false;
+        }
+
+        var wanted = CreateButtons();
+        var storedButtons = new List<Button>();
+        foreach (var state in stored)
+        {
+            if (Button.TryParseFromIlp(state, out var button, out _))
+            {
+                storedButtons.Add(button);
+            }
+        }
+
+        if (stored.Count == wanted.Count && storedButtons.Count == wanted.Count && storedButtons.Zip(wanted).All(pair => pair.First.Key == pair.Second.Key && pair.First.Label == pair.Second.Label))
+        {
+            return true;
+        }
+
+        var buttonsState = new ListState<IBaseState>(NotificationConstants.NotificationType.BUTTONS);
+        foreach (var button in wanted)
+        {
+            buttonsState.Add(button.ToState());
+        }
+
+        // only the list of buttons of the entry is replaced, the other fields of the type stay as they are
+        typeDict[new StringState(NotificationConstants.NotificationType.BUTTONS)] = buttonsState;
+        var changeRequest = new ChangeRequest(Ilp);
+        changeRequest.ChangeState(typeDict);
+        var result = Ilp.SendChangeRequest(changeRequest);
+        written = true;
+        if (result != ExecutionResponse.SUCCEEDED)
+        {
+            Logging.Log(LogLevel.Warning, $"{LOG_PREFIX} The stored buttons of notification type {identifier} could not be rewritten: {result}");
+            return false;
+        }
+
+        Logging.Log(LogLevel.Info, $"{LOG_PREFIX} The stored buttons of notification type {identifier} were rewritten to Open only");
+        return true;
+    }
+
+    /// <summary>Rewrites the stored buttons and remembers the type when the result must be read again: a write was sent, or it failed.</summary>
+    internal void RewriteStoredButtonsAndRemember(string identifier)
+    {
+        if (!TryRewriteStoredButtons(identifier, out var written) || written)
+        {
+            _ = ButtonsToCheck.TryAdd(identifier, 0);
+        }
+    }
+
+    /// <summary>true while a type is remembered whose stored buttons were written (or could not be written) and are not seen as Open only yet.</summary>
+    public bool HasButtonsToCheck
+    {
+        get
+        {
+            lock (ClientLock)
+            {
+                return ButtonsToCheck.Count > 0;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Reads the stored buttons of the remembered types again (called by the background loop of EMT, every 10 s while there is one): a type that stores Open only is done;
+    /// one that does not is written again. After <see cref="MAX_BUTTON_CHECKS"/> checks the type is given up with an error in the log, so a type that cannot be written
+    /// is not written every 10 s for ever.
+    /// </summary>
+    public void CheckStoredButtons()
+    {
+        lock (ClientLock)
+        {
+            foreach (var identifier in ButtonsToCheck.Keys.ToList())
+            {
+                // a check that throws (ILP or its connection failed) counts as a check that did not work, so the type is still given up after the last check (CR-01)
+                bool stored;
+                bool written;
+                try
+                {
+                    stored = TryRewriteStoredButtons(identifier, out written);
+                }
+                catch (Exception exception)
+                {
+                    Logging.Log(LogLevel.Warning, exception, $"{LOG_PREFIX} The check of the stored buttons of notification type {identifier} failed");
+                    stored = false;
+                    written = false;
+                }
+
+                if (stored && !written)
+                {
+                    _ = ButtonsToCheck.Remove(identifier);
+                    Logging.Log(LogLevel.Info, $"{LOG_PREFIX} Notification type {identifier} stores the Open button only");
+                    continue;
+                }
+
+                var checks = ButtonsToCheck[identifier] + 1;
+                if (checks >= MAX_BUTTON_CHECKS)
+                {
+                    _ = ButtonsToCheck.Remove(identifier);
+                    Logging.Log(LogLevel.Error, $"{LOG_PREFIX} The stored buttons of notification type {identifier} are still not Open only after {checks} checks, given up");
+                    continue;
+                }
+
+                ButtonsToCheck[identifier] = checks;
+            }
+        }
+    }
+
+    /// <summary>
+    /// "Open" (also what a click on the row presses, config ActiveNotifications.RowClickButton) asks the page of the recipient to open the error. The
+    /// notification stays where it is (FEATURE-2026-007: it is archived when the error ends, not when it is read). Nobody can open an error with the notification of somebody else.
     /// </summary>
     public void HandleOpen(Guid userId, Notification notification)
     {
@@ -268,40 +423,10 @@ public class IlpNotificationPublisher : INotificationPublisher
             try
             {
                 OpenRequested?.Invoke(userId, notification.ReferencedId);
-
-                if (TryArchive(notification.Id.ToString()))
-                {
-                    Dismissed?.Invoke(notification.ReferencedId, notification.Id);
-                }
             }
             catch (Exception exception)
             {
                 Logging.Log(LogLevel.Error, exception, $"{LOG_PREFIX} Opening the error of notification {notification.Id} failed");
-            }
-        });
-    }
-
-    /// <summary>"OK" moves the notification of the user to the history; the error is told so it forgets the notification.</summary>
-    private void OnOkPressed(Guid userId, Notification notification)
-    {
-        if (notification.RecipientUserId != userId)
-        {
-            Logging.Log(LogLevel.Warning, $"{LOG_PREFIX} User {userId} pressed OK on a notification of another user, ignored");
-            return;
-        }
-
-        Background(() =>
-        {
-            try
-            {
-                if (TryArchive(notification.Id.ToString()))
-                {
-                    Dismissed?.Invoke(notification.ReferencedId, notification.Id);
-                }
-            }
-            catch (Exception exception)
-            {
-                Logging.Log(LogLevel.Error, exception, $"{LOG_PREFIX} Archiving notification {notification.Id} failed");
             }
         });
     }

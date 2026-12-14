@@ -25,7 +25,7 @@ public enum ErrorChangeType
     /// <summary>The reporter dismissed the error: it is only gone from the reporter's lists. Nothing about the handling changed, nobody gets a notification.</summary>
     ReporterDismissed,
 
-    /// <summary>Only bookkeeping changed (the ticket status or the ticket assignee that was seen), the history got no new event: tables and pages are updated, nobody gets a notification.</summary>
+    /// <summary>Nothing of the error was written, but what the pages show changed (the status of its ticket in the ticketing module): tables and pages are updated, nobody gets a notification.</summary>
     Refreshed,
 }
 

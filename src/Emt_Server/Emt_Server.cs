@@ -187,16 +187,6 @@ public class EmtServer
             Logging.Log(LogLevel.Warning, $"{LOG_PREFIX} Translations could not be read from '{Config.TranslationsPath}', table headers are not translated");
         }
 
-        // the AMF tables do not check permissions, so they only get a client that does
-        var errorListTable = new ErrorListTable();
-        var errorListClient = new AuthorizingFesClient(FsClient, Guid.Parse(Constants.Tables.ERROR_LIST), userId => permissions.HasPermission(userId, Constants.Permissions.MANAGE_ERRORS));
-        if (!errorListTable.Initialize(errorListClient, translations, Config.LiveUpdateDebounceMs))
-        {
-            return false;
-        }
-
-        errorListTable.Load(index.GetAll());
-
         var errorCodeTable = new ErrorCodeTable(catalog);
         var errorCodeClient = new AuthorizingFesClient(FsClient, Guid.Parse(Constants.Tables.ERROR_CODES), userId => permissions.HasPermission(userId, Constants.Permissions.MANAGE_CATALOG));
         if (!errorCodeTable.Initialize(errorCodeClient, translations))
@@ -213,7 +203,6 @@ public class EmtServer
         var errors = new ErrorService(store, index, errorNumbers, catalog, locations, permissions, clock, Config.LocationEnabled);
         var myErrorsTables = new MyErrorsTables(FsClient, permissions, index, clock, translations, Config.LiveUpdateDebounceMs);
 
-        errors.AddObserver(errorListTable);
         errors.AddObserver(myErrorsTables);
         errors.AddObserver(push);
 
@@ -222,22 +211,27 @@ public class EmtServer
             // FR-24…FR-27: the notifications of an error are created for the people concerned and archived in the background, EMT works without the Notifications module
             var publisher = new IlpNotificationPublisher(ilp, Constants.Service.APP_NAME, Config.NotificationsFacilityId);
             var notificationObserver = new NotificationObserver(publisher, errors, permissions.HasPermission, () => permissions.GetUsersWithPermission(Constants.Permissions.MANAGE_ERRORS), StoppingToken);
-            publisher.Dismissed = notificationObserver.NotificationDismissed;
             publisher.OpenRequested = push.SendOpenError;
             errors.AddObserver(notificationObserver);
 
-            // the notifications of an earlier run: a click on them must work right after the start, not only after a new notification of the type
+            // the notifications of an earlier run: a click on them must work right after the start, not only after a new notification of the type; the same background task then
+            // archives the notifications of ended errors that were missed (the Notifications module was down when the error ended, or the error ended before this version)
+            // FEATURE-2026-007 CR-01: one pass catches its own exceptions, so the task does not end on a failure of ILP or of the Notifications module
+            var maintenance = new NotificationMaintenance(publisher, notificationObserver.SweepEnded);
             _ = Task.Run(async () =>
             {
-                // until it works (an hour at most): the Notifications module can be late, and without its client no button of a notification does anything
-                for (var attempt = 1; attempt <= 360 && !StoppingToken.IsCancellationRequested; attempt++)
+                while (!StoppingToken.IsCancellationRequested)
                 {
-                    if (publisher.TryRegisterExistingTypes())
+                    maintenance.RunOnce(DateTime.UtcNow);
+
+                    try
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(10), StoppingToken);
+                    }
+                    catch (OperationCanceledException)
                     {
                         return;
                     }
-
-                    await Task.Delay(TimeSpan.FromSeconds(10), CancellationToken.None);
                 }
             }, CancellationToken.None);
             Logging.Log(LogLevel.Info, $"{LOG_PREFIX} Notifications are enabled for facility {Config.NotificationsFacilityId}");
@@ -245,19 +239,23 @@ public class EmtServer
 
         if (Config.TicketingEnabled)
         {
-            // the status and the assignee of an error follow its ticket; without the ticketing module nothing happens (docs/TICKETING-INTEGRATION-PLAN.md, E1/E2)
-            new TicketWatcher(
+            // an error takes over its ticket and is resolved when the ticket is done or gone; the status of a ticket (Open, InProgress, Done) is not copied to the error but read from
+            // the watcher when it is needed, and the pages are pushed when it changes; without the ticketing module nothing happens (docs/TICKETING-INTEGRATION-PLAN.md, E1/E2)
+            var ticketWatcher = new TicketWatcher(
                 new IlpTicketSource(ilp),
                 errors.ApplyTicket,
                 StoppingToken,
                 () => index.GetLinkedToTickets().Select(e => new LinkedTicket(e.Id, e.TicketGuid!.Value, e.TicketNumber)).ToList(),
-                errors.ApplyTicketGone).Start(ilp);
+                errors.ApplyTicketGone,
+                ticketChanged: errors.RefreshTicket);
+            errors.TicketStatusOf = ticketWatcher.GetStatus;
+            push.TicketStatusOf = ticketWatcher.GetStatus;
+            ticketWatcher.Start(ilp);
             Logging.Log(LogLevel.Info, $"{LOG_PREFIX} The errors follow the tickets of the ticketing module");
         }
 
         Retention = new RetentionJob(store, index, settings, clock, error =>
         {
-            errorListTable.OnErrorChanged(error, ErrorChangeType.Deleted);
             myErrorsTables.OnErrorChanged(error, ErrorChangeType.Deleted);
         });
 

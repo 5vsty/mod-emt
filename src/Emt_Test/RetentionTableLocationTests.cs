@@ -14,18 +14,36 @@ namespace FSDEV.MOD.Emt.Emt_Test;
 [TestClass]
 public class RetentionTableLocationTests
 {
-    /// <summary>Creates an error in the past and brings it into the final status with the given steps, all at the clock time of the creation.</summary>
-    private static ErrorRecord CreateAged(TestEnvironment env, int daysAgo, params string[] actions)
+    /// <summary>
+    /// Creates an error in the past and ends it the given way, all at the clock time of the creation: "Resolve" (by an error manager), "Cancel" (by the reporter), the
+    /// statuses older versions left ("Closed", "Rejected", "Acknowledged", "InProgress"), or null = still active.
+    /// </summary>
+    private static ErrorRecord CreateAged(TestEnvironment env, int daysAgo, string? end = null)
     {
         var now = env.Clock.UtcNowMs;
         env.Clock.UtcNowMs = now - (daysAgo * 24L * 60 * 60 * 1000);
         var error = env.Submit();
         var current = error;
-        foreach (var action in actions)
+        switch (end)
         {
-            var result = env.Errors.ChangeStatus(TestEnvironment.Ben, error.Id, action, current.Version, "text");
-            Assert.IsTrue(result.Successful, $"{action}: {result.Reason}");
-            current = result.Value!;
+            case "Resolve":
+                current = env.Errors.Resolve(TestEnvironment.Ben, error.Id, error.Version, "text").Value!;
+                break;
+            case "Cancel":
+                current = env.Errors.Cancel(TestEnvironment.Anna, error.Id, error.Version, "text").Value!;
+                break;
+            case "Closed":
+                current = env.SetLegacyStatus(error, ErrorStatus.Closed, env.Clock.UtcNowMs);
+                break;
+            case "Rejected":
+                current = env.SetLegacyStatus(error, ErrorStatus.Rejected, env.Clock.UtcNowMs);
+                break;
+            case "Acknowledged":
+                current = env.SetLegacyStatus(error, ErrorStatus.Acknowledged);
+                break;
+            case "InProgress":
+                current = env.SetLegacyStatus(error, ErrorStatus.InProgress);
+                break;
         }
 
         env.Clock.UtcNowMs = now;
@@ -33,26 +51,28 @@ public class RetentionTableLocationTests
     }
 
     [TestMethod]
-    public void UT_RET_01_Only_final_errors_older_than_the_retention_time_are_removed()
+    public void UT_RET_01_Only_ended_errors_older_than_the_retention_time_are_removed()
     {
         var env = new TestEnvironment();
-        var closed400 = CreateAged(env, 400, "Resolve", "Close");
-        var inProgress400 = CreateAged(env, 400, "StartProgress");
-        var closed100 = CreateAged(env, 100, "Resolve", "Close");
+        var closed400 = CreateAged(env, 400, "Closed");
+        var inProgress400 = CreateAged(env, 400, "InProgress");
+        var closed100 = CreateAged(env, 100, "Closed");
         var resolved400 = CreateAged(env, 400, "Resolve");
-        var rejected366 = CreateAged(env, 366, "Reject");
-        var rejected364 = CreateAged(env, 364, "Reject");
+        var resolved100 = CreateAged(env, 100, "Resolve");
+        var cancelled366 = CreateAged(env, 366, "Cancel");
+        var rejected364 = CreateAged(env, 364, "Rejected");
         var new400 = CreateAged(env, 400);
 
         var removedCallbacks = new List<Guid>();
         var job = new RetentionJob(env.Store, env.Index, env.Settings, env.Clock, error => removedCallbacks.Add(error.Id));
         var removed = job.RunOnce();
 
+        // RESOLVED is not a final status for the retention (BR-21, AC-83): a resolved error is never removed
         Assert.AreEqual(2, removed);
-        CollectionAssert.AreEquivalent(new[] { closed400.Id, rejected366.Id }, removedCallbacks);
-        CollectionAssert.AreEquivalent(new[] { closed400.Id, rejected366.Id }, env.Store.Deleted);
+        CollectionAssert.AreEquivalent(new[] { closed400.Id, cancelled366.Id }, removedCallbacks);
+        CollectionAssert.AreEquivalent(new[] { closed400.Id, cancelled366.Id }, env.Store.Deleted);
         Assert.IsFalse(env.Index.TryGet(closed400.Id, out _));
-        foreach (var kept in new[] { inProgress400, closed100, resolved400, rejected364, new400 })
+        foreach (var kept in new[] { inProgress400, closed100, resolved400, resolved100, rejected364, new400 })
         {
             Assert.IsTrue(env.Index.TryGet(kept.Id, out _), $"{kept.ErrorNumber} stays");
             Assert.IsTrue(env.Store.Records.ContainsKey(kept.Id), $"{kept.ErrorNumber} stays in the store");
@@ -62,23 +82,41 @@ public class RetentionTableLocationTests
     }
 
     [TestMethod]
-    public void UT_RET_01_A_closed_error_within_the_retention_time_can_still_be_read()
+    public void UT_RET_01_A_resolved_error_is_never_removed_whatever_its_age()
     {
         var env = new TestEnvironment();
-        var closed100 = CreateAged(env, 100, "Resolve", "Close");
+        var old = CreateAged(env, 400);
+        _ = env.SetLegacyStatus(old, ErrorStatus.Resolved);
+        var recent = CreateAged(env, 10);
+        _ = env.SetLegacyStatus(recent, ErrorStatus.Resolved);
+
+        var removed = env.Retention.RunOnce();
+
+        Assert.AreEqual(0, removed, "RESOLVED is not removed by the retention");
+        Assert.IsTrue(env.Index.TryGet(old.Id, out _));
+        Assert.IsTrue(env.Index.TryGet(recent.Id, out _));
+    }
+
+    [TestMethod]
+    public void UT_RET_01_An_ended_error_within_the_retention_time_can_still_be_read()
+    {
+        var env = new TestEnvironment();
+        var closed100 = CreateAged(env, 100, "Closed");
+        var resolved100 = CreateAged(env, 100, "Resolve");
 
         _ = env.Retention.RunOnce();
 
         var detail = env.Errors.GetDetail(TestEnvironment.Ben, closed100.Id);
         Assert.IsTrue(detail.Successful);
         Assert.AreEqual(ErrorStatus.Closed, detail.Value!.Error.Status);
+        Assert.AreEqual(ErrorStatus.Resolved, env.Errors.GetDetail(TestEnvironment.Ben, resolved100.Id).Value!.Error.Status);
     }
 
     [TestMethod]
     public void UT_RET_02_The_retention_time_of_the_settings_is_used_and_a_failed_delete_is_retried()
     {
         var env = new TestEnvironment();
-        var closed100 = CreateAged(env, 100, "Resolve", "Close");
+        var closed100 = CreateAged(env, 100, "Closed");
         var job = new RetentionJob(env.Store, env.Index, env.Settings, env.Clock, _ => { });
         Assert.AreEqual(0, job.RunOnce(), "365 days: still kept");
 
@@ -92,22 +130,6 @@ public class RetentionTableLocationTests
         env.Store.FailWrites = false;
         Assert.AreEqual(1, job.RunOnce());
         Assert.IsFalse(env.Index.TryGet(closed100.Id, out _));
-    }
-
-    [TestMethod]
-    public void UT_RET_02_Removing_updates_the_error_list_table_through_the_callback()
-    {
-        var env = new TestEnvironment();
-        var table = new ErrorListTable();
-        Assert.IsTrue(table.Initialize(new FakeFesClient(), new Translations("none"), 1000));
-        var closed = CreateAged(env, 400, "Resolve", "Close");
-        table.Upsert(closed);
-        Assert.IsTrue(table.ContainsRow(closed.Id));
-
-        var job = new RetentionJob(env.Store, env.Index, env.Settings, env.Clock, error => table.OnErrorChanged(error, ErrorChangeType.Deleted));
-        Assert.AreEqual(1, job.RunOnce());
-
-        Assert.IsFalse(table.ContainsRow(closed.Id));
     }
 
     [TestMethod]
@@ -133,9 +155,9 @@ public class RetentionTableLocationTests
         var env = new TestEnvironment();
         var error = env.Submit();
 
-        var row = ErrorListTable.ToRow(error);
+        var row = MyErrorsTables.ToRow(error);
 
-        var columns = ErrorListTable.GetColumns().Select(c => c.Name).ToList();
+        var columns = MyErrorsTables.GetColumns().Select(c => c.Name).ToList();
         CollectionAssert.AreEquivalent(columns, row.Keys.ToList());
         foreach (var contract in new[] { "ErrorNumber", "Number", "ReportedAt", "LocationPath", "ErrorCode", "CodeTitle", "Severity", "Status", "ReporterName", "AssigneeName" })
         {
@@ -152,25 +174,6 @@ public class RetentionTableLocationTests
         Assert.AreEqual("NEW", row["Status"]);
         Assert.AreEqual("anna", row["ReporterName"]);
         Assert.AreEqual("-", row["AssigneeName"], "a value that is not set is a dash, for the filter");
-    }
-
-    [TestMethod]
-    public void UT_LIST_01_Rows_follow_the_errors_of_the_service()
-    {
-        var env = new TestEnvironment();
-        var table = new ErrorListTable();
-        Assert.IsTrue(table.Initialize(new FakeFesClient(), new Translations("none"), 1000));
-        env.Errors.AddObserver(table);
-
-        var error = env.Submit();
-        Assert.IsTrue(table.ContainsRow(error.Id), "created");
-
-        var acknowledged = env.Errors.ChangeStatus(TestEnvironment.Ben, error.Id, "Acknowledge", error.Version, null);
-        Assert.IsTrue(acknowledged.Successful);
-        Assert.IsTrue(table.ContainsRow(error.Id), "updated, not duplicated");
-
-        table.Load(env.Index.GetAll());
-        Assert.IsTrue(table.ContainsRow(error.Id), "loading again is possible");
     }
 
     [TestMethod]
@@ -249,15 +252,18 @@ public class RetentionTableLocationTests
     }
 
     [TestMethod]
-    public void UT_LOC_03_Report_form_data_is_unavailable_without_locations()
+    public void UT_LOC_03_Report_form_data_and_report_do_not_need_the_facility_structure()
     {
         var env = new TestEnvironment();
         env.LocationSource.Available = false;
         env.Build();
 
-        Assert.AreEqual(Reasons.UNAVAILABLE, env.Errors.GetReportFormData(TestEnvironment.Anna).Reason);
-        Assert.AreEqual(Reasons.UNAVAILABLE, env.Errors.Submit(TestEnvironment.Anna, Guid.NewGuid(), TestEnvironment.Hall1, env.ScanCode, "x").Reason);
-        Assert.AreEqual(0, env.Index.Count);
+        // FEATURE-2026-007 (OQ-A8): the form reads no structure; a LocationId that cannot be checked is ignored
+        var form = env.Errors.GetReportFormData(TestEnvironment.Anna);
+        Assert.IsTrue(form.Successful, form.Reason);
+        Assert.AreEqual(0, form.Value!.Locations.Count);
+        Assert.IsTrue(env.Errors.Submit(TestEnvironment.Anna, Guid.NewGuid(), TestEnvironment.Hall1, env.ScanCode, "x").Successful);
+        Assert.AreEqual(1, env.Index.Count);
     }
 
     [TestMethod]

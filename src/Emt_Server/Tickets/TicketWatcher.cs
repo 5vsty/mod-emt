@@ -20,7 +20,7 @@ public interface ITicketSource
 }
 
 /// <summary>
-/// Keeps the errors equal to their tickets (docs/TICKETING-INTEGRATION-PLAN.md, 4.2): a ticket that points to an error is applied to the error whenever it
+/// Reads the tickets of the ticketing module for the errors (docs/TICKETING-INTEGRATION-PLAN.md, 4.2; FEATURE-2026-007): it keeps the latest status of every ticket that points to an error (<see cref="GetStatus"/>) and applies a ticket that points to an error to the error whenever it
 /// changes. There is no callback from the ticketing module, EMT reads its ILP states. An ILP subscription is called on the main thread of the ILP client,
 /// which must never wait for ILP (a change request from there never returns), so the callback only schedules the work on the thread pool; changes that
 /// come close together are read once. A slow loop is the safety net: it finds a ticketing module that starts later than EMT and a missed change.
@@ -48,6 +48,8 @@ public sealed class TicketWatcher
     private readonly Func<DateTimeOffset> Now;
     private readonly TimeSpan MinMissSpan;
     private readonly Dictionary<Guid, (int Count, DateTimeOffset First)> Misses = [];
+    private readonly Action<Guid>? TicketChanged;
+    private volatile IReadOnlyDictionary<Guid, TicketSnapshot> Snapshot = new Dictionary<Guid, TicketSnapshot>();
     private int Pending;
     private bool Available;
 
@@ -57,9 +59,11 @@ public sealed class TicketWatcher
     /// <param name="now">the clock (UTC); a test sets it.</param>
     /// <param name="minMissSpan">how long a ticket must have been missing, from the first miss, before it counts as gone; default 10 seconds.</param>
     /// <param name="scheduleExtraSync">a test replaces the extra read that follows the first miss of an error (delay → nothing).</param>
-    public TicketWatcher(ITicketSource source, Func<Guid, TicketSnapshot, bool> apply, CancellationToken stoppingToken, Func<List<LinkedTicket>>? getLinked = null, Func<Guid, Guid, string, bool>? applyGone = null, Func<DateTimeOffset>? now = null, TimeSpan? minMissSpan = null, Action<TimeSpan>? scheduleExtraSync = null)
+    /// <param name="ticketChanged">ticket guid → called when the status of a ticket that points to an error changed, or the ticket appeared or vanished, between two reads (not for the first read): the error is pushed again (<see cref="Errors.ErrorService.RefreshTicket"/>); null = nobody is told.</param>
+    public TicketWatcher(ITicketSource source, Func<Guid, TicketSnapshot, bool> apply, CancellationToken stoppingToken, Func<List<LinkedTicket>>? getLinked = null, Func<Guid, Guid, string, bool>? applyGone = null, Func<DateTimeOffset>? now = null, TimeSpan? minMissSpan = null, Action<TimeSpan>? scheduleExtraSync = null, Action<Guid>? ticketChanged = null)
     {
         ScheduleExtra = scheduleExtraSync;
+        TicketChanged = ticketChanged;
         Source = source;
         Apply = apply;
         StoppingToken = stoppingToken;
@@ -94,6 +98,18 @@ public sealed class TicketWatcher
                 Logging.Log(LogLevel.Info, $"{LOG_PREFIX} The ticketing module is available, {tickets.Count} ticket(s) point to errors");
                 Available = true;
             }
+
+            // the latest status of every ticket that points to an error, for the pages (the errors do not store it): replaced before the tickets are applied, so an error that
+            // is written because of its ticket already shows the new status
+            var previous = Snapshot;
+            var current = new Dictionary<Guid, TicketSnapshot>();
+            foreach (var reference in tickets)
+            {
+                current[reference.Ticket.TicketGuid] = reference.Ticket;
+            }
+
+            Snapshot = current;
+            var changedTickets = skipGone ? [] : GetChanged(previous, current);
 
             var linkedGuids = new Dictionary<Guid, Guid>();
             if (GetLinked is not null)
@@ -135,10 +151,52 @@ public sealed class TicketWatcher
                 }
             }
 
+            NotifyChanged(changedTickets);
             return skipGone ? changed : changed + ApplyGoneTickets(presentGuids);
         }
     }
 
+
+    /// <summary>
+    /// The status of the ticket as the ticketing module had it at the last successful read (Open, InProgress, Done); empty when the ticket does not point to an error, is gone, or was
+    /// not read yet. The ticket is looked up by its guid, the link of an error to its ticket.
+    /// </summary>
+    public string GetStatus(Guid ticketGuid) => Snapshot.TryGetValue(ticketGuid, out var ticket) ? ticket.Status : string.Empty;
+
+    private static List<Guid> GetChanged(IReadOnlyDictionary<Guid, TicketSnapshot> previous, IReadOnlyDictionary<Guid, TicketSnapshot> current)
+    {
+        var changed = new List<Guid>();
+        foreach (var (guid, ticket) in current)
+        {
+            if (!previous.TryGetValue(guid, out var before) || !string.Equals(before.Status, ticket.Status, StringComparison.Ordinal))
+            {
+                changed.Add(guid);
+            }
+        }
+
+        changed.AddRange(previous.Keys.Where(guid => !current.ContainsKey(guid)));
+        return changed;
+    }
+
+    private void NotifyChanged(List<Guid> ticketGuids)
+    {
+        if (TicketChanged is null)
+        {
+            return;
+        }
+
+        foreach (var ticketGuid in ticketGuids)
+        {
+            try
+            {
+                TicketChanged(ticketGuid);
+            }
+            catch (Exception exception)
+            {
+                Logging.Log(LogLevel.Error, $"{LOG_PREFIX} The pages could not be told about the change of ticket {ticketGuid} | {exception}");
+            }
+        }
+    }
     /// <summary>Only called after a successful read; <paramref name="seen"/> holds every ticket guid that is there. An error whose ticket was missing in <see cref="MissesBeforeGone"/> reads in a row loses its ticket.</summary>
     private int ApplyGoneTickets(HashSet<Guid> seen)
     {
