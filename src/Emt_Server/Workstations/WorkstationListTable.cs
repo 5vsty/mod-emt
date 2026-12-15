@@ -8,8 +8,8 @@ namespace FSDEV.MOD.Emt.Emt_Server.Workstations;
 
 /// <summary>
 /// The table of the Workstations page (07 §4, model 8a008fdb-…): a manual AMF table filled from <see cref="WorkstationIndex"/> and
-/// updated after every successful change (debounced like the EMT tables). The labels of hall and floor are built by the backend from the
-/// stored position and Workstation.HallLabels / FloorLabels (05 ADR-004 step 4); no structure is read. Row id = WorkstationId.
+/// updated after every successful change (debounced like the EMT tables). There is no hall / floor column; no structure is read.
+/// Row id = WorkstationId.
 /// </summary>
 public class WorkstationListTable : IWorkstationObserver
 {
@@ -17,8 +17,6 @@ public class WorkstationListTable : IWorkstationObserver
 
     public const string CODE = "Code";
     public const string NAME = "Name";
-    public const string HALL_FLOOR = "HallFloor";
-    public const string HALL = "Hall";
     public const string ACTIVE = "Active";
     public const string POS_HALL = "PosHall";
     public const string POS_FLOOR = "PosFloor";
@@ -40,8 +38,6 @@ public class WorkstationListTable : IWorkstationObserver
     [
         new(false, CODE),
         new(false, NAME),
-        new(false, HALL_FLOOR, true),
-        new(false, HALL, true),
         new(false, ACTIVE, true),
         new(false, POS_HALL, true),
         new(false, POS_FLOOR, true),
@@ -52,7 +48,7 @@ public class WorkstationListTable : IWorkstationObserver
     ];
 
     /// <summary>
-    /// One row. Without a position HallFloor, Hall and PosHall are "" and the numeric Pos* columns are 0 (one type per column for sorting).
+    /// One row. Without a position PosHall is "" and the numeric Pos* columns are 0 (one type per column for sorting).
     /// Active is the string "True"/"False": the AMF multiselect offers the values as value.ToString() and the frontend sends
     /// those strings back, which only match string cells (ConcreteValuesFilter); WorkstationManager.vue relies on it.
     /// </summary>
@@ -63,8 +59,6 @@ public class WorkstationListTable : IWorkstationObserver
         {
             [CODE] = workstation.Code,
             [NAME] = workstation.Name,
-            [HALL_FLOOR] = config.GetHallFloorLabel(position),
-            [HALL] = config.GetHallLabel(position),
             [ACTIVE] = ToFilterText(workstation.Active),
             [POS_HALL] = position?.Hall ?? string.Empty,
             [POS_FLOOR] = position?.Floor ?? 0,

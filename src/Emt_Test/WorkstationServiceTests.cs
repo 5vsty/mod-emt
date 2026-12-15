@@ -291,8 +291,8 @@ public class WorkstationServiceTests
         var reloaded = env.Service.Get(WorkstationTestEnvironment.View1, created.Id).Value!;
         Assert.AreEqual(WorkstationTestEnvironment.Hall2Og, reloaded.Position);
         var json = reloaded.ToSummaryJson(env.Config);
-        Assert.AreEqual("Hall 2", json["HallLabel"]!.Value<string>());
-        Assert.AreEqual("OG", json["FloorLabel"]!.Value<string>());
+        Assert.AreEqual(reloaded.Name, json["Name"]!.Value<string>(), "the summary carries the name (column of the table)");
+        Assert.IsNull(json["HallLabel"], "no hall / floor any more");
         Assert.AreEqual(70, json["Position"]!["Z"]!.Value<int>());
         Assert.AreEqual("Halle102", json["Position"]!["Hall"]!.Value<string>());
     }

@@ -40,8 +40,10 @@ public class WorkstationPushTests
         Assert.AreEqual(created.Id.ToString(), push[WorkstationConstants.Push.CHANGED]!.Value<string>());
         Assert.AreEqual("Updated", push["ChangeType"]!.Value<string>());
         Assert.IsFalse(push["Workstation"]!["Active"]!.Value<bool>());
-        Assert.AreEqual("Hall 1", push["Workstation"]!["HallLabel"]!.Value<string>());
-        Assert.AreEqual("EG", push["Workstation"]!["FloorLabel"]!.Value<string>());
+        Assert.AreEqual("WS-PICK-01", push["Workstation"]!["Code"]!.Value<string>());
+        Assert.IsNotNull(push["Workstation"]!["Name"], "the summary carries the name (column of the table)");
+        Assert.IsNull(push["Workstation"]!["HallLabel"], "no hall / floor any more");
+        Assert.IsNull(push["Workstation"]!["FloorLabel"], "no hall / floor any more");
         Assert.AreEqual(2L, push["Workstation"]!["Version"]!.Value<long>());
         Assert.IsNull(push["Workstation"]!["Description"], "the push carries the summary only");
     }
@@ -59,9 +61,9 @@ public class WorkstationPushTests
         CollectionAssert.AreEquivalent(new[] { "ID", WorkstationConstants.Responses.GET_SNAPSHOT, "Successful", "Workstations" }, response.Properties().Select(property => property.Name).ToArray(), "no layer choice any more (05 ADR-017)");
         var workstations = (JArray)response["Workstations"]!;
         CollectionAssert.AreEqual(new[] { "WS-PICK-01", "WS-PICK-02" }, workstations.Select(w => w["Code"]!.Value<string>()).ToArray(), "ordered by code");
-        Assert.AreEqual("Hall 2", workstations[0]["HallLabel"]!.Value<string>());
+        Assert.AreEqual("Halle102", workstations[0]["Position"]!["Hall"]!.Value<string>());
+        Assert.IsNull(workstations[0]["HallLabel"], "no hall / floor any more");
         Assert.AreEqual(JTokenType.Null, workstations[1]["Position"]!.Type);
-        Assert.AreEqual(string.Empty, workstations[1]["HallLabel"]!.Value<string>());
     }
 
     [TestMethod]

@@ -17,14 +17,12 @@ public class WorkstationTableTests
         var unplaced = env.Create("WS-QC-03");
 
         var columns = T.GetColumns().Select(column => column.Name).ToList();
-        CollectionAssert.AreEquivalent(new[] { "Code", "Name", "HallFloor", "Hall", "Active", "PosHall", "PosFloor", "PosX", "PosY", "PosZ", "Version" }, columns, "07 §4 (no Placed column, Name added)");
+        CollectionAssert.AreEquivalent(new[] { "Code", "Name", "Active", "PosHall", "PosFloor", "PosX", "PosY", "PosZ", "Version" }, columns, "07 §4 (no Placed column, Name added, no hall / floor)");
         Assert.IsTrue(T.GetColumns().All(column => !column.UseForCsv), "no CSV export (BR-24)");
 
         var row = T.ToRow(placed, env.Config);
         CollectionAssert.AreEquivalent(columns, row.Keys.ToList());
         Assert.AreEqual("WS-PICK-01", row["Code"]);
-        Assert.AreEqual("Hall 2 / OG", row["HallFloor"]);
-        Assert.AreEqual("Hall 2", row["Hall"]);
         Assert.AreEqual("True", row["Active"], "string, so the AMF multiselect filter matches");
         Assert.AreEqual("Halle102", row["PosHall"]);
         Assert.AreEqual(1, row["PosFloor"]);
@@ -34,8 +32,6 @@ public class WorkstationTableTests
         Assert.AreEqual(1L, row["Version"]);
 
         var empty = T.ToRow(unplaced, env.Config);
-        Assert.AreEqual(string.Empty, empty["HallFloor"]);
-        Assert.AreEqual(string.Empty, empty["Hall"]);
         Assert.AreEqual("False", T.ToRow(env.Service.Update(Env.Mgr1, "u1", unplaced.Id, 1, new WorkstationInput { Active = false }).Value!, env.Config)["Active"]);
         Assert.AreEqual(string.Empty, empty["PosHall"]);
     }

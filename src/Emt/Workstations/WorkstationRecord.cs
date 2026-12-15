@@ -88,10 +88,10 @@ public sealed class WorkstationRecord
     {
         ["Id"] = Id.ToString(),
         [WorkstationConstants.Fields.CODE] = Code,
+        // the Name column of the Workstations table
+        [WorkstationConstants.Fields.NAME] = Name,
         [WorkstationConstants.Fields.ACTIVE] = Active,
         [WorkstationConstants.Fields.POSITION] = Position?.ToJson() ?? (JToken)JValue.CreateNull(),
-        ["HallLabel"] = config.GetHallLabel(Position),
-        ["FloorLabel"] = config.GetFloorLabel(Position),
         // lets the error code window list the workstations that use a code without loading every workstation
         [WorkstationConstants.Fields.ERROR_CODE_IDS] = new JArray(ErrorCodeIds.Select(id => id.ToString())),
         [WorkstationConstants.Fields.LOCATION_ID] = LocationId is Guid locationId ? new JValue(locationId.ToString()) : JValue.CreateNull(),
@@ -111,7 +111,6 @@ public sealed class WorkstationRecord
             resolveName?.Invoke(userId) is { Length: > 0 } name ? name : IsIdText(storedName, userId) ? string.Empty : storedName;
 
         var json = ToSummaryJson(config, resolveLocationName);
-        json[WorkstationConstants.Fields.NAME] = Name;
         json[WorkstationConstants.Fields.DESCRIPTION] = Description;
         json[WorkstationConstants.Fields.ERROR_CODE_IDS] = new JArray(ErrorCodeIds.Select(id => id.ToString()));
         json[WorkstationConstants.Fields.CURRENT_USER_ID] = CurrentUserId is Guid currentUser ? new JValue(currentUser.ToString()) : JValue.CreateNull();
