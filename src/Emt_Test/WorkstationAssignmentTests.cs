@@ -407,6 +407,62 @@ public class WorkstationAssignmentTests
         CollectionAssert.AreEqual(new[] { CodeA }, env.Store.Records[a.Id].ErrorCodeIds, "the other workstation keeps the shared code (BR-03)");
     }
 
+    // ---- at most 8 error codes per workstation (FEATURE-2026-006) ----
+
+    /// <summary>Puts this many more active codes into the catalog and loads it.</summary>
+    private static Guid[] AddCodes(Env env, int count)
+    {
+        var ids = Enumerable.Range(1, count).Select(_ => Guid.NewGuid()).ToArray();
+        for (var i = 0; i < count; i++)
+        {
+            env.CatalogStorage.Codes[ids[i]] = new ErrorCode { Id = ids[i], Code = $"E-2{i:00}", Title = $"Code {i}", Active = true };
+        }
+
+        env.Build();
+        return ids;
+    }
+
+    [TestMethod]
+    public void UT_WSA_16_Create_and_update_accept_8_error_codes_and_reject_9()
+    {
+        var env = CreateEnv();
+        var codes = AddCodes(env, 9);
+
+        var rejected = env.SendSingle(Env.Mgr1, Env.Request(Requests.CREATE, "c9", (Fields.CODE, "WS-A"), (Fields.ERROR_CODE_IDS, Ids(codes))));
+        AssertValidationKey(rejected, Fields.ERROR_CODE_IDS, Keys.ERROR_CODES_TOO_MANY);
+        Assert.AreEqual(0, env.Store.Records.Count, "nothing is created");
+
+        var created = env.SendSingle(Env.Mgr1, Env.Request(Requests.CREATE, "c8", (Fields.CODE, "WS-A"), (Fields.ERROR_CODE_IDS, Ids([.. codes[..8], codes[0]]))));
+        Assert.IsTrue(created["Successful"]!.Value<bool>(), "a duplicate does not count: " + created);
+        var workstation = env.Index.GetAll().Single();
+
+        AssertValidationKey(Update(env, Env.Mgr1, workstation, (Fields.ERROR_CODE_IDS, Ids(codes))), Fields.ERROR_CODE_IDS, Keys.ERROR_CODES_TOO_MANY);
+        CollectionAssert.AreEqual(codes[..8], env.Store.Records[workstation.Id].ErrorCodeIds);
+
+        var swapped = Update(env, Env.Mgr1, workstation, (Fields.ERROR_CODE_IDS, Ids(codes[1..])));
+        Assert.IsTrue(swapped["Successful"]!.Value<bool>(), swapped.ToString());
+        CollectionAssert.AreEqual(codes[1..], env.Store.Records[workstation.Id].ErrorCodeIds);
+    }
+
+    [TestMethod]
+    public void UT_WSA_17_Old_data_with_more_than_8_error_codes_can_be_kept_or_reduced_but_gets_no_new_code()
+    {
+        var env = CreateEnv();
+        var codes = AddCodes(env, 11);
+        var old = Seed(env, "WS-OLD", null);
+        old.ErrorCodeIds = [.. codes[..10]];
+        env.Build();
+
+        var kept = Update(env, Env.Mgr1, old, ("Description", "new text"), (Fields.ERROR_CODE_IDS, Ids(codes[..10])));
+        Assert.IsTrue(kept["Successful"]!.Value<bool>(), kept.ToString());
+
+        AssertValidationKey(Update(env, Env.Mgr1, old, (Fields.ERROR_CODE_IDS, Ids(codes[1..]))), Fields.ERROR_CODE_IDS, Keys.ERROR_CODES_TOO_MANY);
+
+        var reduced = Update(env, Env.Mgr1, old, (Fields.ERROR_CODE_IDS, Ids(codes[..9])));
+        Assert.IsTrue(reduced["Successful"]!.Value<bool>(), reduced.ToString());
+        CollectionAssert.AreEqual(codes[..9], env.Store.Records[old.Id].ErrorCodeIds);
+    }
+
     [TestMethod]
     public void UT_AUD_01_The_audit_shows_the_current_name_never_the_id()
     {

@@ -90,6 +90,13 @@ internal sealed class ReportFilterEnvironment
 
     public WorkstationRecord SetCodes(WorkstationRecord workstation, params Guid[] codes) => UpdateWorkstation(workstation, new WorkstationInput { ErrorCodeIds = [.. codes] });
 
+    /// <summary>Codes saved before the limit of 8 per workstation existed, put on the store directly (the service rejects them).</summary>
+    public void SeedCodes(WorkstationRecord workstation, params Guid[] codes)
+    {
+        Store.Records[workstation.Id].ErrorCodeIds = [.. codes];
+        Wire();
+    }
+
     /// <summary>A workstation written before BR-02 existed, put on the store directly; call <see cref="Wire"/> after.</summary>
     public WorkstationRecord Seed(string code, Guid? user, bool active, params Guid[] codes)
     {
@@ -334,7 +341,7 @@ public class WorkstationReportFilterTests
     {
         var env = CreateEnv(out var wsA, out _);
         var ids = Enumerable.Range(1, 11).Select(number => env.Emt.EnsureCode($"K-{number:00}", $"Code {number}", Severity.Info, true)).ToArray();
-        _ = env.SetCodes(wsA, ids);
+        env.SeedCodes(wsA, ids);
 
         var form = env.Form(ReportFilterEnvironment.Anna);
 
@@ -352,7 +359,7 @@ public class WorkstationReportFilterTests
         // errorCodeGrid.ts sorts with localeCompare(numeric); an ordinal pick would give E1, E10, E11, E2 ... E6 and the page would show a different set
         var env = CreateEnv(out var wsA, out _);
         var ids = Enumerable.Range(1, 11).Select(number => env.Emt.EnsureCode($"E{number}", $"Code {number}", Severity.Info, true)).ToArray();
-        _ = env.SetCodes(wsA, ids);
+        env.SeedCodes(wsA, ids);
 
         var form = env.Form(ReportFilterEnvironment.Anna);
 

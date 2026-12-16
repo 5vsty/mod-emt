@@ -134,6 +134,9 @@ public static class WorkstationConstants
         public const string DESCRIPTION_TOO_LONG = "WORKSTATION_DESCRIPTION_TOO_LONG";
         public const string NAME_TOO_LONG = "WORKSTATION_NAME_TOO_LONG";
         public const string ERROR_CODE_UNKNOWN = "WORKSTATION_ERROR_CODE_UNKNOWN";
+
+        /// <summary>A code was added although the workstation then has more than <see cref="Limits.ERROR_CODES_MAX"/> (FEATURE-2026-006).</summary>
+        public const string ERROR_CODES_TOO_MANY = "WORKSTATION_ERROR_CODES_TOO_MANY";
         public const string USER_UNKNOWN = "WORKSTATION_USER_UNKNOWN";
 
         /// <summary>
@@ -184,6 +187,9 @@ public static class WorkstationConstants
         // The code length (1–20) is part of the pattern in CodeNormalizer.
         public const int DESCRIPTION_MAX_LENGTH = 1000;
         public const int NAME_MAX_LENGTH = 100;
+
+        /// <summary>Error codes per workstation: as many as the report page shows. vis-emt has the same number in WORKSTATION_LIMITS.</summary>
+        public const int ERROR_CODES_MAX = Constants.Limits.MAX_REPORT_CODES;
         public const int HALL_MAX_LENGTH = 100;
         public const int FLOOR_RANGE_MAX_LENGTH = 30;
         public const int Z_MIN = -10000;

@@ -485,10 +485,16 @@ public class WorkstationService
 
     /// <summary>
     /// A newly added error code has to exist in the catalog and be active; codes the workstation already has are kept even when they
-    /// were deactivated since. A newly set user has to be known to UserManager.
+    /// were deactivated since. No code can be added beyond the limit; a workstation that has more from before the limit can still be
+    /// saved with the same or fewer of its codes. A newly set user has to be known to UserManager.
     /// </summary>
     private void AddReferenceErrors(List<ValidationError> errors, IReadOnlyCollection<Guid> errorCodeIds, Guid? currentUserId, WorkstationRecord? current)
     {
+        if (errorCodeIds.Count > WorkstationConstants.Limits.ERROR_CODES_MAX && errorCodeIds.Any(codeId => current?.ErrorCodeIds.Contains(codeId) != true))
+        {
+            errors.Add(new ValidationError(WorkstationConstants.Fields.ERROR_CODE_IDS, WorkstationConstants.MessageKeys.ERROR_CODES_TOO_MANY));
+        }
+
         if (Catalog is not null)
         {
             foreach (var codeId in errorCodeIds)
