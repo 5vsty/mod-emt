@@ -11,12 +11,12 @@ public enum ErrorStatus
     Cancelled,
 }
 
+/// <summary>The severity of an error code and of an error: the three severity levels of the notification types of Horizon (FEATURE-2026-008, 1.9).</summary>
 public enum Severity
 {
     Info,
     Warning,
     Error,
-    Critical,
 }
 
 /// <summary>What a user may do with an error (AllowedActions of the detail response): create a ticket and resolve (error manager), cancel (the reporter).</summary>
@@ -64,7 +64,6 @@ public static class ErrorEnumExtensions
         Severity.Info => "Info",
         Severity.Warning => "Warning",
         Severity.Error => "Error",
-        Severity.Critical => "Critical",
         _ => throw new ArgumentOutOfRangeException(nameof(severity), severity, null),
     };
 
@@ -75,7 +74,8 @@ public static class ErrorEnumExtensions
             case "Info": severity = Severity.Info; return true;
             case "Warning": severity = Severity.Warning; return true;
             case "Error": severity = Severity.Error; return true;
-            case "Critical": severity = Severity.Critical; return true;
+            // "Critical" of older error codes, errors and requests: there is no such severity any more, it is an error (FEATURE-2026-008, 1.9)
+            case "Critical": severity = Severity.Error; return true;
             default: severity = default; return false;
         }
     }

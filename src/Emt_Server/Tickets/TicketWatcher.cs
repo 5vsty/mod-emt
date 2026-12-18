@@ -6,8 +6,11 @@ using Constants = FSDEV.MOD.Emt.Emt.Constants;
 
 namespace FSDEV.MOD.Emt.Emt_Server.Tickets;
 
-/// <summary>A ticket and the error it points to (the ticketing module stores the error id as the reference of the ticket).</summary>
-public readonly record struct TicketReference(Guid ErrorId, TicketSnapshot Ticket);
+/// <summary>
+/// A ticket and the error it points to (the ticketing module stores the error id as the reference of the ticket). <paramref name="Description"/> is the text of the
+/// field "Description" of the ticket: only shown to the reporter, it is no part of the snapshot, so a changed text never counts as a change of the ticket.
+/// </summary>
+public readonly record struct TicketReference(Guid ErrorId, TicketSnapshot Ticket, string Description = "");
 
 /// <summary>An error that points to a ticket.</summary>
 public readonly record struct LinkedTicket(Guid ErrorId, Guid TicketGuid, string TicketNumber);
@@ -50,6 +53,7 @@ public sealed class TicketWatcher
     private readonly Dictionary<Guid, (int Count, DateTimeOffset First)> Misses = [];
     private readonly Action<Guid>? TicketChanged;
     private volatile IReadOnlyDictionary<Guid, TicketSnapshot> Snapshot = new Dictionary<Guid, TicketSnapshot>();
+    private volatile IReadOnlyDictionary<Guid, string> Descriptions = new Dictionary<Guid, string>();
     private int Pending;
     private bool Available;
 
@@ -103,12 +107,15 @@ public sealed class TicketWatcher
             // is written because of its ticket already shows the new status
             var previous = Snapshot;
             var current = new Dictionary<Guid, TicketSnapshot>();
+            var descriptions = new Dictionary<Guid, string>();
             foreach (var reference in tickets)
             {
                 current[reference.Ticket.TicketGuid] = reference.Ticket;
+                descriptions[reference.Ticket.TicketGuid] = reference.Description;
             }
 
             Snapshot = current;
+            Descriptions = descriptions;
             var changedTickets = skipGone ? [] : GetChanged(previous, current);
 
             var linkedGuids = new Dictionary<Guid, Guid>();
@@ -162,6 +169,9 @@ public sealed class TicketWatcher
     /// not read yet. The ticket is looked up by its guid, the link of an error to its ticket.
     /// </summary>
     public string GetStatus(Guid ticketGuid) => Snapshot.TryGetValue(ticketGuid, out var ticket) ? ticket.Status : string.Empty;
+
+    /// <summary>The text of the field "Description" of the ticket at the last successful read; empty under the same conditions as <see cref="GetStatus"/>.</summary>
+    public string GetDescription(Guid ticketGuid) => Descriptions.TryGetValue(ticketGuid, out var description) ? description : string.Empty;
 
     private static List<Guid> GetChanged(IReadOnlyDictionary<Guid, TicketSnapshot> previous, IReadOnlyDictionary<Guid, TicketSnapshot> current)
     {

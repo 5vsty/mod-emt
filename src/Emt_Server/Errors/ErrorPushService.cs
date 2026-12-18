@@ -62,6 +62,18 @@ public class ErrorPushService : IErrorObserver
             }
         });
 
+    /// <summary>Tells the pages of one user to open the ticket draft of an error (button "Create ticket" of a notification). The page asks for the detail first, so the permission is checked there.</summary>
+    public void SendCreateTicket(Guid userId, Guid errorId) =>
+        Sender.SendToUsers([userId], new JArray
+        {
+            new JObject
+            {
+                [Constants.Frontend.ID] = Constants.Frontend.EMT_GUID,
+                [Constants.Frontend.Push.CREATE_TICKET] = errorId.ToString(),
+                ["ErrorId"] = errorId.ToString(),
+            }
+        });
+
     /// <summary>Tells everybody who uses the catalog (report form, catalog page) that it changed.</summary>
     public void SendErrorCodesChanged(long version)
     {

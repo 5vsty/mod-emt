@@ -1,3 +1,5 @@
+using FSDEV.ILP.Intralogistikplattform.SystemState.States;
+using FSDEV.ILP.Intralogistikplattform.SystemState.States.CollectionStates;
 using FSDEV.ILP.Intralogistikplattform.SystemState.States.PrimitiveStates;
 using FSDEV.MOD.Emt.Emt.Domain;
 using FSDEV.MOD.Emt.Emt_Server.Errors;
@@ -417,6 +419,95 @@ public class TicketSyncTests
 
         Assert.AreEqual(error.Id, found.Single().Id);
         Assert.AreEqual(0, env.Index.GetByTicket(Guid.NewGuid()).Count);
+    }
+
+    // ---- the field "Description" of the ticket for the reporter (feedback 2026-12-16) ----
+
+    [TestMethod]
+    public void UT_TKT_16_The_watcher_keeps_the_ticket_description_and_a_changed_text_is_no_change_of_the_ticket()
+    {
+        var env = new TestEnvironment();
+        var error = env.Submit(TestEnvironment.Anna);
+        var source = new FakeTicketSource();
+        source.Tickets.Add(new TicketReference(error.Id, Ticket(TicketStatuses.OPEN), "Belt replaced"));
+        var watcher = new TicketWatcher(source, env.Errors.ApplyTicket, CancellationToken.None, ticketChanged: env.Errors.RefreshTicket);
+
+        Assert.AreEqual(string.Empty, watcher.GetDescription(TicketGuid), "not read yet");
+        _ = watcher.Sync();
+        Assert.AreEqual("Belt replaced", watcher.GetDescription(TicketGuid));
+        Assert.IsTrue(env.Index.TryGet(error.Id, out var linked));
+        var changes = env.Observer.Changes.Count;
+
+        source.Tickets[0] = new TicketReference(error.Id, Ticket(TicketStatuses.OPEN), "Belt replaced, waiting for the spare part");
+        _ = watcher.Sync();
+        Assert.AreEqual("Belt replaced, waiting for the spare part", watcher.GetDescription(TicketGuid));
+        Assert.AreEqual(changes, env.Observer.Changes.Count, "a new text alone pushes nothing");
+        Assert.IsTrue(env.Index.TryGet(error.Id, out var stored));
+        Assert.AreEqual(linked.Version, stored.Version, "and writes nothing");
+
+        source.Available = false;
+        _ = watcher.Sync();
+        Assert.AreEqual("Belt replaced, waiting for the spare part", watcher.GetDescription(TicketGuid), "a read that fails is no read");
+        Assert.AreEqual(string.Empty, watcher.GetDescription(Guid.NewGuid()), "an unknown ticket");
+    }
+
+    [TestMethod]
+    public void UT_TKT_17_The_detail_carries_the_ticket_description_for_the_reporter_and_nothing_without_a_ticket()
+    {
+        var env = new TestEnvironment();
+        var error = env.Submit(TestEnvironment.Anna);
+        var descriptions = new Dictionary<Guid, string> { [TicketGuid] = "Sensor cleaned" };
+        env.Errors.TicketDescriptionOf = guid => descriptions.TryGetValue(guid, out var text) ? text : string.Empty;
+
+        Assert.AreEqual(string.Empty, env.Errors.GetDetail(TestEnvironment.Anna, error.Id).Value!.TicketDescription, "no ticket yet");
+
+        Assert.IsTrue(env.Errors.ApplyTicket(error.Id, Ticket(TicketStatuses.OPEN, TestEnvironment.Ben)));
+        Assert.AreEqual("Sensor cleaned", env.Errors.GetDetail(TestEnvironment.Anna, error.Id).Value!.TicketDescription, "the reporter reads it");
+        Assert.AreEqual("Sensor cleaned", env.Errors.GetDetail(TestEnvironment.Ben, error.Id).Value!.TicketDescription, "a manager too");
+
+        env.Errors.TicketDescriptionOf = null;
+        Assert.AreEqual(string.Empty, env.Errors.GetDetail(TestEnvironment.Anna, error.Id).Value!.TicketDescription, "no ticketing");
+    }
+
+    [TestMethod]
+    public void UT_TKT_18_The_ilp_source_reads_the_standard_description_field_of_the_ticket()
+    {
+        var errorId = Guid.NewGuid();
+        var ilp = new FakeIlp();
+        ilp.Put(new DictionaryState<StringState, IBaseState>(Constants.Ilp.Paths.TICKETS)
+        {
+            [new StringState("TI00000001")] = IlpTicket("TI00000001", TicketGuid, errorId, new DictionaryState<StringState, IBaseState>("Values")
+            {
+                [new StringState(Constants.Ilp.TicketFields.DESCRIPTION_FIELD_ID)] = new StringState("  Motor replaced\nTested  "),
+                [new StringState("39716025-69b6-4619-a51f-255e02ef97c6")] = new StringState("a location"),
+            }),
+            [new StringState("TI00000002")] = IlpTicket("TI00000002", Guid.Parse("c0000000-0000-0000-0000-000000000002"), Guid.NewGuid(), null),
+        });
+
+        Assert.IsTrue(new IlpTicketSource(ilp).TryReadTickets(out var tickets, out _));
+
+        Assert.AreEqual(2, tickets.Count);
+        var first = tickets.Single(t => t.Ticket.TicketGuid == TicketGuid);
+        Assert.AreEqual(errorId, first.ErrorId);
+        Assert.AreEqual("Motor replaced\nTested", first.Description, "trimmed, the line breaks kept");
+        Assert.AreEqual(string.Empty, tickets.Single(t => t.Ticket.TicketGuid != TicketGuid).Description, "a ticket without values");
+    }
+
+    private static DictionaryState<StringState, IBaseState> IlpTicket(string number, Guid ticketGuid, Guid errorId, DictionaryState<StringState, IBaseState>? values)
+    {
+        var ticket = new DictionaryState<StringState, IBaseState>(number)
+        {
+            [new StringState("TicketGuid")] = new StringState(ticketGuid.ToString()),
+            [new StringState("TicketId")] = new StringState(number),
+            [new StringState("Status")] = new StringState(TicketStatuses.OPEN),
+            [new StringState("SourceReferenceId")] = new StringState(errorId.ToString()),
+        };
+        if (values is not null)
+        {
+            ticket[new StringState("Values")] = values;
+        }
+
+        return ticket;
     }
 
     private sealed class FakeTicketSource : ITicketSource

@@ -212,6 +212,7 @@ public class EmtServer
             var publisher = new IlpNotificationPublisher(ilp, Constants.Service.APP_NAME, Config.NotificationsFacilityId);
             var notificationObserver = new NotificationObserver(publisher, errors, permissions.HasPermission, () => permissions.GetUsersWithPermission(Constants.Permissions.MANAGE_ERRORS), StoppingToken);
             publisher.OpenRequested = push.SendOpenError;
+            publisher.TicketRequested = push.SendCreateTicket;
             errors.AddObserver(notificationObserver);
 
             // the notifications of an earlier run: a click on them must work right after the start, not only after a new notification of the type; the same background task then
@@ -249,6 +250,7 @@ public class EmtServer
                 errors.ApplyTicketGone,
                 ticketChanged: errors.RefreshTicket);
             errors.TicketStatusOf = ticketWatcher.GetStatus;
+            errors.TicketDescriptionOf = ticketWatcher.GetDescription;
             push.TicketStatusOf = ticketWatcher.GetStatus;
             ticketWatcher.Start(ilp);
             Logging.Log(LogLevel.Info, $"{LOG_PREFIX} The errors follow the tickets of the ticketing module");

@@ -15,9 +15,13 @@ namespace FSDEV.MOD.Emt.Emt_Server.Errors;
 
 public record SubmitResult(ErrorRecord Error, bool Duplicate, bool NoManagersConfigured);
 
+/// <param name="Closed">the errors that were closed (cancelled) by "Acknowledge all".</param>
+/// <param name="KeptWithTicket">the active errors that stay as they are because they have a ticket (the ticket is handled in the ticketing module).</param>
+public record AcknowledgeAllResult(int Closed, int KeptWithTicket);
+
 /// <param name="CodeDescription">the description of the error code as it is now in the catalog (it explains the problem; a change in the catalog shows on every error of the code).</param>
 /// <param name="TicketStatus">the status of the ticket of the error as the ticketing module has it now; empty without a ticket or when it is not known.</param>
-public record ErrorDetailResult(ErrorRecord Error, List<ErrorAction> AllowedActions, string CodeDescription = "", string TicketStatus = "");
+public record ErrorDetailResult(ErrorRecord Error, List<ErrorAction> AllowedActions, string CodeDescription = "", string TicketStatus = "", string TicketDescription = "");
 
 /// <param name="NoActiveCodes">true = there is no code but the "other" code (FEATURE-2026-007: that one is always offered).</param>
 /// <param name="WorkstationScoped">true = the codes are the codes of the user's workstation (FEATURE-2026-003, FR-08).</param>
@@ -57,6 +61,9 @@ public class ErrorService : INotificationStateStore
 
     /// <summary>Ticket id → status of the ticket as the ticketing module has it (the snapshot of the <see cref="Tickets.TicketWatcher"/>); null = no ticketing, the status is always empty.</summary>
     public Func<Guid, string>? TicketStatusOf { get; set; }
+
+    /// <summary>Ticket id → text of the field "Description" of the ticket (<see cref="Tickets.TicketWatcher.GetDescription"/>); null = no ticketing, the text is always empty.</summary>
+    public Func<Guid, string>? TicketDescriptionOf { get; set; }
 
     /// <param name="locationEnabled">false = the facility structure is never read and a report needs no location (config Location.Enabled).</param>
     public ErrorService(IErrorStore store, ErrorIndex index, IErrorNumberSource sequence, CatalogStore catalog, LocationProvider locations, EmtPermissionService permissions, IClock clock, bool locationEnabled = true)
@@ -369,7 +376,8 @@ public class ErrorService : INotificationStateStore
 
         var allowed = ErrorLifecycle.GetAllowedActions(error.Status, isManager, isReporter && isReportPermitted, error.TicketGuid is not null);
         var codeDescription = Catalog.TryGet(error.ErrorCodeId, out var code) ? code.Description : string.Empty;
-        return OperationResult<ErrorDetailResult>.Ok(new ErrorDetailResult(error, allowed, codeDescription, GetTicketStatus(error)));
+        var ticketDescription = error.TicketGuid is Guid ticketGuid && TicketDescriptionOf is not null ? TicketDescriptionOf(ticketGuid) : string.Empty;
+        return OperationResult<ErrorDetailResult>.Ok(new ErrorDetailResult(error, allowed, codeDescription, GetTicketStatus(error), ticketDescription));
     }
 
     /// <summary>
@@ -409,6 +417,61 @@ public class ErrorService : INotificationStateStore
 
             return error.TicketGuid is not null ? Reasons.HAS_TICKET : ApplyStatusAction(error, ErrorAction.Cancel, text, userId, now);
         }, true);
+    }
+
+    /// <summary>The text of the history entry of an error that was closed by "Acknowledge all" (FEATURE-2026-008, 1.3).</summary>
+    public const string ACKNOWLEDGE_ALL_TEXT = "Acknowledge all";
+
+    /// <summary>
+    /// "Acknowledge all" of the operator page (FEATURE-2026-008, 1.3, OQ-1…OQ-3): everything works again, nothing needs to be fixed. Every active error that the user
+    /// reported and that has no ticket is cancelled, the same way as the reporter cancels one error (history, version, push, the notifications are archived because
+    /// the error ended). An active error with a ticket stays as it is: EMT never closes a ticket, the technician finishes it. Errors of other users are not touched.
+    /// When writing one error fails, the others are still done and the result is Unavailable.
+    /// </summary>
+    public OperationResult<AcknowledgeAllResult> AcknowledgeAll(Guid userId)
+    {
+        if (!Permissions.HasPermission(userId, Constants.Permissions.REPORT_ERRORS))
+        {
+            return OperationResult<AcknowledgeAllResult>.Fail(Reasons.FORBIDDEN);
+        }
+
+        var closed = 0;
+        var kept = 0;
+        var failed = false;
+        foreach (var candidate in Index.GetAll().Where(e => e.ReporterUserId == userId && ErrorLifecycle.IsActive(e.Status)))
+        {
+            if (candidate.TicketGuid is not null)
+            {
+                kept++;
+                continue;
+            }
+
+            // the error is read again under its lock: it may have got a ticket or ended meanwhile
+            var result = Change(userId, candidate.Id, null, (error, now) =>
+            {
+                if (error.ReporterUserId != userId || !ErrorLifecycle.IsActive(error.Status))
+                {
+                    return NOTHING_TO_DO;
+                }
+
+                return error.TicketGuid is not null ? Reasons.HAS_TICKET : ApplyStatusAction(error, ErrorAction.Cancel, ACKNOWLEDGE_ALL_TEXT, userId, now);
+            }, true);
+
+            if (result.Successful)
+            {
+                closed++;
+            }
+            else if (string.Equals(result.Reason, Reasons.HAS_TICKET, StringComparison.Ordinal))
+            {
+                kept++;
+            }
+            else if (!string.Equals(result.Reason, NOTHING_TO_DO, StringComparison.Ordinal) && !string.Equals(result.Reason, Reasons.NOT_FOUND, StringComparison.Ordinal))
+            {
+                failed = true;
+            }
+        }
+
+        return failed ? OperationResult<AcknowledgeAllResult>.Fail(Reasons.UNAVAILABLE) : OperationResult<AcknowledgeAllResult>.Ok(new AcknowledgeAllResult(closed, kept));
     }
 
     /// <summary>Resolves an active error (FEATURE-2026-007, FR-B4): the error manager closes an error without a ticket, or one whose problem is gone. The reason is optional.</summary>
