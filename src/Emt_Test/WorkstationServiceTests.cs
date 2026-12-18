@@ -32,6 +32,44 @@ internal class FakeWorkstationStore : IWorkstationStore
 
     public bool TryDelete(Guid workstationId) => Write(() => Records.Remove(workstationId));
 
+    // ---- FEATURE-2026-007: templates ----
+
+    public Dictionary<Guid, WorkstationTemplateRecord> Templates { get; } = new();
+
+    /// <summary>Every call of <see cref="TryApplyTemplateChange"/> (also the failed ones): one call = one change request on ILP.</summary>
+    public List<(WorkstationTemplateRecord Template, bool Delete, List<WorkstationRecord> Workstations)> TemplateChanges { get; } = [];
+
+    public bool TryEnsureTemplateRoot() => true;
+
+    public bool TryLoadTemplates(out List<WorkstationTemplateRecord> templates)
+    {
+        templates = Templates.Values.Select(template => template.Clone()).ToList();
+        return true;
+    }
+
+    public bool TryCreateTemplate(WorkstationTemplateRecord template) => Write(() => Templates[template.Id] = template.Clone());
+
+    public bool TryApplyTemplateChange(WorkstationTemplateRecord template, bool delete, IReadOnlyList<WorkstationRecord> workstations)
+    {
+        TemplateChanges.Add((template.Clone(), delete, workstations.Select(workstation => workstation.Clone()).ToList()));
+        return Write(() =>
+        {
+            if (delete)
+            {
+                _ = Templates.Remove(template.Id);
+            }
+            else
+            {
+                Templates[template.Id] = template.Clone();
+            }
+
+            foreach (var workstation in workstations)
+            {
+                Records[workstation.Id] = workstation.Clone();
+            }
+        });
+    }
+
     private bool Write(Action write)
     {
         Writes++;
@@ -112,6 +150,9 @@ internal class WorkstationTestEnvironment
     /// <summary>The Locations of GroupManager (FEATURE-2026-005); null = none known (most tests). Call <see cref="Build"/> after setting it.</summary>
     public IWorkstationLocationDirectory? Locations { get; set; }
     public WorkstationIndex Index { get; private set; } = null!;
+
+    /// <summary>FEATURE-2026-007: the templates, loaded from <see cref="Store"/> like the workstations.</summary>
+    public WorkstationTemplateIndex Templates { get; private set; } = null!;
     public WorkstationService Service { get; private set; } = null!;
     public WorkstationPushService Push { get; private set; } = null!;
     public WorkstationMessageHandler Handler { get; private set; } = null!;
@@ -155,10 +196,13 @@ internal class WorkstationTestEnvironment
         Index = new WorkstationIndex();
         Assert.IsTrue(Store.TryLoadAll(out var records));
         Index.Load(records);
+        Templates = new WorkstationTemplateIndex();
+        Assert.IsTrue(Store.TryLoadTemplates(out var templates));
+        Templates.Load(templates);
         Catalog = new CatalogStore(CatalogStorage, () => true, _ => false);
         Assert.IsTrue(Catalog.Initialize(Clock.UtcNowMs));
-        Service = new WorkstationService(Store, Index, Permissions, Config, Clock, Catalog, CodeGenerator, Locations);
-        Push = new WorkstationPushService(Sender, Subscribers, Service.CanRead, Config, Locations);
+        Service = new WorkstationService(Store, Index, Permissions, Config, Clock, Catalog, CodeGenerator, Locations, Templates);
+        Push = new WorkstationPushService(Sender, Subscribers, Service.CanRead, Config, Locations, Service.ResolveTemplateName);
         Service.AddObserver(Push);
         Service.AddObserver(new DelegateObserver((id, workstation, type) => Changes.Add((id, workstation, type))));
         Handler = new WorkstationMessageHandler(Service, Permissions, Subscribers, Config);

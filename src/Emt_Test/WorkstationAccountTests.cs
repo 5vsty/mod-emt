@@ -217,6 +217,30 @@ public class WorkstationAccountTests
         Assert.AreEqual(WorkstationConstants.Reasons.NOT_FOUND, missing["Reason"]!.Value<string>());
     }
 
+    /// <summary>UT-TYP-06 (FEATURE-2026-007, 05 ADR-05): only a workstation of type EMT gets an account.</summary>
+    [TestMethod]
+    public void UT_TYP_06_A_workstation_of_another_type_gets_no_account()
+    {
+        var env = CreateEnv();
+        var created = env.Service.Create(Env.Mgr1, "c1", new WorkstationInput { Code = "WS-0300", TypeSent = true, Type = WorkstationConstants.Types.INSTRUCTIONS });
+        Assert.IsTrue(created.Successful, created.Reason);
+        var workstation = created.Value!.Workstation;
+        var account = NewAccount(env, "WS-0300");
+
+        var response = Assign(env, Env.Mgr1, "a1", workstation.Id, account);
+
+        Assert.AreEqual(WorkstationConstants.Reasons.VALIDATION_FAILED, response["Reason"]!.Value<string>(), response.ToString());
+        Assert.AreEqual(Fields.CURRENT_USER_ID, response["ValidationErrors"]![0]!["Field"]!.Value<string>());
+        Assert.AreEqual(WorkstationConstants.MessageKeys.ACCOUNT_NOT_ALLOWED, response["ValidationErrors"]![0]!["MessageKey"]!.Value<string>());
+        var stored = env.Service.Get(Env.Mgr1, workstation.Id).Value!;
+        Assert.IsNull(stored.CurrentUserId);
+        Assert.AreEqual(workstation.Version, stored.Version, "nothing written");
+
+        // an EMT workstation still gets its account as before
+        var emt = env.Create("WS-0301");
+        Assert.IsTrue(Assign(env, Env.Mgr1, "a2", emt.Id, NewAccount(env, "WS-0301"))["Successful"]!.Value<bool>());
+    }
+
     /// <summary>A source that does not implement the logins: the default of the interface.</summary>
     private sealed class NoLoginsSource : IPermissionSource
     {

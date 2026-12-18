@@ -279,4 +279,220 @@ public class WorkstationStoreTests
         CollectionAssert.AreEquivalent(new[] { first.Id, second.Id }, records.Select(record => record.Id).ToArray());
         Assert.AreEqual(Env.Hall1Eg, records.Single(record => record.Id == first.Id).Position);
     }
+
+    // ---- FEATURE-2026-007: type, template, edit version (UT-STO-01…03 of 08) ----
+
+    private static readonly Guid CodeA = Guid.Parse("e0000000-0000-0000-0000-00000000000a");
+    private static readonly Guid CodeB = Guid.Parse("e0000000-0000-0000-0000-00000000000b");
+    private static readonly Guid CodeC = Guid.Parse("e0000000-0000-0000-0000-00000000000c");
+
+    private static WorkstationTemplateRecord CreateTemplate() => new()
+    {
+        Id = Guid.NewGuid(),
+        Name = "Đóng gói",
+        NameKey = WorkstationTemplateRecord.ToNameKey("Đóng gói"),
+        ErrorCodeIds = [CodeB, CodeA],
+        CreatedBy = Env.Mgr1,
+        CreatedByName = "mgr1",
+        CreatedAt = 1_763_900_000_000,
+        ChangedBy = Env.Mgr2,
+        ChangedByName = "mgr2",
+        ChangedAt = 1_763_900_002_000,
+        Version = 2,
+        CreateRequestId = "t1",
+    };
+
+    /// <summary>A workstation of the given type using the template (or none), changed by a template once: Version 4, EditVersion 3.</summary>
+    private static WorkstationRecord CreateLinkedRecord(string type, Guid? templateId) => new()
+    {
+        Id = Guid.NewGuid(),
+        Code = "WS-Pack-03",
+        CodeKey = "WS-PACK-03",
+        Name = "Pack 3",
+        Active = true,
+        Description = "d",
+        ErrorCodeIds = templateId is null ? [] : [CodeB, CodeA],
+        Type = type,
+        TemplateId = templateId,
+        CreatedBy = Env.Mgr1,
+        CreatedByName = "mgr1",
+        CreatedAt = 1_763_900_000_000,
+        ChangedBy = Env.Mgr2,
+        ChangedByName = "mgr2",
+        ChangedAt = 1_763_900_001_000,
+        Version = 4,
+        EditVersion = 3,
+        CreateRequestId = "c3",
+        LastRequestId = "u3",
+    };
+
+    private static void AssertSameTemplate(WorkstationTemplateRecord expected, WorkstationTemplateRecord actual)
+    {
+        foreach (var property in typeof(WorkstationTemplateRecord).GetProperties())
+        {
+            if (property.GetValue(expected) is List<Guid> expectedIds)
+            {
+                CollectionAssert.AreEqual(expectedIds, (List<Guid>)property.GetValue(actual)!, property.Name);
+                continue;
+            }
+
+            Assert.AreEqual(property.GetValue(expected), property.GetValue(actual), property.Name);
+        }
+    }
+
+    [TestMethod]
+    public void UT_STO_01_A_record_written_before_the_type_is_EMT_without_template_and_edited_at_its_version()
+    {
+        var state = WorkstationIlpMapper.ToIlpState(CreateRecord());
+        foreach (var key in new[] { "Type", "TemplateId", "EditVersion" })
+        {
+            Assert.IsTrue(state.Remove(new StringState(key), out _), key);
+        }
+
+        Assert.IsTrue(WorkstationIlpMapper.TryParse(state, out var parsed));
+        Assert.AreEqual(WorkstationConstants.Types.EMT, parsed.Type);
+        Assert.IsNull(parsed.TemplateId);
+        Assert.AreEqual(3L, parsed.Version);
+        Assert.AreEqual(3L, parsed.EditVersion, "missing = Version (07 §5)");
+        Assert.AreEqual(3L, parsed.GetEditVersion());
+
+        // the key TypeId of the earlier schema is not the type; an empty type is EMT as well
+        state[new StringState("TypeId")] = new StringState("Picking");
+        Assert.IsTrue(WorkstationIlpMapper.TryParse(state, out parsed));
+        Assert.AreEqual(WorkstationConstants.Types.EMT, parsed.Type);
+        state[new StringState("Type")] = new StringState(string.Empty);
+        state[new StringState("TemplateId")] = new StringState("not an id");
+        Assert.IsTrue(WorkstationIlpMapper.TryParse(state, out parsed), "a broken template id does not lose the workstation");
+        Assert.AreEqual(WorkstationConstants.Types.EMT, parsed.Type);
+        Assert.IsNull(parsed.TemplateId);
+    }
+
+    [TestMethod]
+    public void UT_STO_02_Type_template_and_edit_version_survive_a_round_trip_and_so_does_a_template()
+    {
+        foreach (var record in new[] { CreateLinkedRecord(WorkstationConstants.Types.EMT, Guid.NewGuid()), CreateLinkedRecord(WorkstationConstants.Types.INSTRUCTIONS, null) })
+        {
+            var state = WorkstationIlpMapper.ToIlpState(record);
+
+            Assert.IsInstanceOfType<StringState>(state[new StringState("Type")]);
+            Assert.IsInstanceOfType<StringState>(state[new StringState("TemplateId")]);
+            Assert.IsInstanceOfType<LongState>(state[new StringState("EditVersion")]);
+            Assert.AreEqual(record.TemplateId?.ToString() ?? string.Empty, ((StringState)state[new StringState("TemplateId")]).Value, "\"\" = no template");
+            Assert.IsTrue(WorkstationIlpMapper.TryParse(state, out var parsed));
+            AssertSame(record, parsed);
+        }
+
+        var template = CreateTemplate();
+        var templateState = WorkstationTemplateIlpMapper.ToIlpState(template);
+        Assert.AreEqual($"Emt/WorkstationTemplates/{template.Id}", templateState.Key);
+        Assert.AreEqual($"{CodeB},{CodeA}", ((StringState)templateState[new StringState("ErrorCodeIds")]).Value, "the order of the template is kept");
+        Assert.IsInstanceOfType<LongState>(templateState[new StringState("Version")]);
+        Assert.IsTrue(WorkstationTemplateIlpMapper.TryParse(templateState, out var parsedTemplate));
+        AssertSameTemplate(template, parsedTemplate);
+
+        // a broken template is skipped when the templates are loaded, the others are read
+        var broken = WorkstationTemplateIlpMapper.ToIlpState(CreateTemplate());
+        broken[new StringState("Version")] = new StringState("x");
+        Assert.IsFalse(WorkstationTemplateIlpMapper.TryParse(broken, out _));
+        var ilp = new FakeIlp();
+        ilp.Put(new DictionaryState<StringState, IBaseState>("Emt/WorkstationTemplates")
+        {
+            [new StringState(template.Id.ToString())] = WorkstationTemplateIlpMapper.ToIlpState(template),
+            [new StringState(Guid.NewGuid().ToString())] = broken,
+        });
+        Assert.IsTrue(new IlpWorkstationStore(ilp).TryLoadTemplates(out var loaded));
+        Assert.AreEqual(template.Id, loaded.Single().Id);
+        Assert.IsTrue(new IlpWorkstationStore(new FakeIlp()).TryLoadTemplates(out var none), "no root yet: no template");
+        Assert.AreEqual(0, none.Count);
+    }
+
+    /// <summary>
+    /// S-1 of 09: changing the codes of a template or deleting it writes the template and every workstation using it in ONE change request
+    /// (05 ADR-03, NFR-06); the ILP server applies all of it or nothing, a rejected request is a failure and nothing is sent again in parts.
+    /// </summary>
+    [TestMethod]
+    public void UT_STO_03_A_template_and_its_workstations_are_written_in_one_change_request_and_a_rejection_writes_nothing()
+    {
+        var ilp = new FakeIlp();
+        var template = CreateTemplate();
+        ilp.Put(WorkstationTemplateIlpMapper.ToIlpState(template));
+        var linked = Enumerable.Range(0, 3).Select(_ => CreateLinkedRecord(WorkstationConstants.Types.EMT, template.Id)).ToList();
+        foreach (var workstation in linked)
+        {
+            ilp.Put(WorkstationIlpMapper.ToIlpState(workstation));
+        }
+
+        var store = new IlpWorkstationStore(ilp);
+        var changedTemplate = template.Clone();
+        changedTemplate.ErrorCodeIds = [CodeA, CodeC];
+        changedTemplate.Version = 3;
+        var changed = linked.Select(workstation =>
+        {
+            var copy = workstation.Clone();
+            copy.ErrorCodeIds = [CodeA, CodeC];
+            copy.Version = 5;
+            return copy;
+        }).ToList();
+
+        Assert.IsTrue(store.TryApplyTemplateChange(changedTemplate, false, changed));
+
+        var request = ilp.Sent.Single();
+        var changedKeys = request.Changes.OfType<ChangeState>().Select(change => change.FutureState.Key).ToList();
+        CollectionAssert.Contains(changedKeys, $"Emt/WorkstationTemplates/{template.Id}/ErrorCodeIds");
+        CollectionAssert.Contains(changedKeys, $"Emt/WorkstationTemplates/{template.Id}/Version");
+        foreach (var workstation in linked)
+        {
+            CollectionAssert.Contains(changedKeys, $"{PathOf(workstation)}/ErrorCodeIds");
+            CollectionAssert.Contains(changedKeys, $"{PathOf(workstation)}/Version");
+            Assert.IsFalse(changedKeys.Contains($"{PathOf(workstation)}/EditVersion"), "the edit version is kept");
+        }
+
+        Assert.IsFalse(request.Changes.OfType<CreateState>().Any() || request.Changes.OfType<DeleteState>().Any());
+
+        // deleting: the template goes and the workstations lose it, in the same request
+        ilp.Sent.Clear();
+        var detached = linked.Select(workstation =>
+        {
+            var copy = workstation.Clone();
+            copy.TemplateId = null;
+            copy.Version = 5;
+            return copy;
+        }).ToList();
+        Assert.IsTrue(store.TryApplyTemplateChange(template, true, detached));
+        request = ilp.Sent.Single();
+        var deletedKeys = request.Changes.OfType<DeleteState>().Select(change => change.FormerState.Key).ToList();
+        CollectionAssert.Contains(deletedKeys, $"Emt/WorkstationTemplates/{template.Id}");
+        Assert.IsTrue(deletedKeys.All(key => key.StartsWith($"Emt/WorkstationTemplates/{template.Id}", StringComparison.Ordinal)), "only the template is deleted");
+        CollectionAssert.AreEquivalent(
+            linked.SelectMany(workstation => new[] { $"{PathOf(workstation)}/TemplateId", $"{PathOf(workstation)}/Version" }).ToArray(),
+            request.Changes.OfType<ChangeState>().Select(change => change.FutureState.Key).ToArray());
+
+        // rejected by ILP: a failure, and nothing is sent again (no part of it is written on its own)
+        ilp.Sent.Clear();
+        ilp.Response = ExecutionResponse.REJECTED_VALIDATION_FAILED;
+        Assert.IsFalse(store.TryApplyTemplateChange(changedTemplate, false, changed));
+        Assert.IsFalse(store.TryApplyTemplateChange(template, true, detached));
+        Assert.AreEqual(2, ilp.Sent.Count, "one request per attempt");
+        Assert.IsTrue(ilp.TryGetState($"Emt/WorkstationTemplates/{template.Id}", out var stored));
+        Assert.IsTrue(WorkstationTemplateIlpMapper.TryParse(stored, out var unchanged));
+        CollectionAssert.AreEqual(template.ErrorCodeIds, unchanged.ErrorCodeIds);
+
+        // a workstation that is not on ILP: nothing is sent at all
+        ilp.Sent.Clear();
+        ilp.Response = ExecutionResponse.SUCCEEDED;
+        Assert.IsFalse(store.TryApplyTemplateChange(changedTemplate, false, [.. changed, CreateLinkedRecord(WorkstationConstants.Types.EMT, template.Id)]));
+        Assert.AreEqual(0, ilp.Sent.Count);
+
+        // the root of the templates is created once, a state of another type fails
+        var fresh = new FakeIlp();
+        Assert.IsTrue(new IlpWorkstationStore(fresh).TryEnsureTemplateRoot());
+        CollectionAssert.AreEqual(new[] { "Emt/WorkstationTemplates" }, fresh.Sent.Single().Changes.OfType<CreateState>().Select(change => change.FutureState.Key).ToArray());
+        fresh.Sent.Clear();
+        fresh.Put(new DictionaryState<StringState, IBaseState>("Emt/WorkstationTemplates"));
+        Assert.IsTrue(new IlpWorkstationStore(fresh).TryEnsureTemplateRoot());
+        Assert.AreEqual(0, fresh.Sent.Count);
+        var broken = new FakeIlp();
+        broken.Put(new StringState("Emt/WorkstationTemplates", "x"));
+        Assert.IsFalse(new IlpWorkstationStore(broken).TryEnsureTemplateRoot());
+    }
 }

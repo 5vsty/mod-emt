@@ -24,11 +24,34 @@ public interface IWorkstationStore
     bool TryUpdate(WorkstationRecord record);
 
     bool TryDelete(Guid workstationId);
+
+    // ---- FEATURE-2026-007: templates of error codes (05 ADR-02, ADR-03) ----
+
+    /// <summary>
+    /// Creates Emt/WorkstationTemplates if it is missing. Separate from <see cref="TryEnsureRoots"/>, which keeps creating exactly the roots of
+    /// the workstations.
+    /// </summary>
+    bool TryEnsureTemplateRoot();
+
+    /// <summary>Every template that can be read; a broken one is skipped. No root yet = no template.</summary>
+    bool TryLoadTemplates(out List<WorkstationTemplateRecord> templates);
+
+    bool TryCreateTemplate(WorkstationTemplateRecord template);
+
+    /// <summary>
+    /// Writes a changed template (or deletes it) together with the workstations that change because of it in ONE change request, so either
+    /// all of them are written or none is (NFR-06; the ILP server checks every change of a request before it applies any).
+    /// </summary>
+    /// <param name="template">The template as it is to be stored; with <paramref name="delete"/> only its id counts.</param>
+    /// <param name="delete">true = the template is deleted.</param>
+    /// <param name="workstations">The workstations as they are to be stored (may be empty, e.g. for a rename).</param>
+    bool TryApplyTemplateChange(WorkstationTemplateRecord template, bool delete, IReadOnlyList<WorkstationRecord> workstations);
 }
 
 /// <summary>
 /// Every workstation is its own dictionary at Emt/Workstations/&lt;Id&gt; (07 §6). Only the workstation part of EMT writes these keys.
 /// Every nested dictionary gets its key when it is created (the duplicate key lesson of FEATURE-2026-001).
+/// FEATURE-2026-007: every template of error codes is its own dictionary at Emt/WorkstationTemplates/&lt;Id&gt;.
 /// </summary>
 public class IlpWorkstationStore : IWorkstationStore
 {
@@ -124,6 +147,112 @@ public class IlpWorkstationStore : IWorkstationStore
         return Send(changeRequest, $"delete workstation {workstationId}");
     }
 
+    public bool TryEnsureTemplateRoot()
+    {
+        var path = WorkstationConstants.Paths.TEMPLATES;
+        if (Ilp.TryGetState(path, out var existing))
+        {
+            if (existing is DictionaryState<StringState, IBaseState>)
+            {
+                return true;
+            }
+
+            Logging.Log(LogLevel.Error, $"{LOG_PREFIX}[{nameof(TryEnsureTemplateRoot)}] {path} exists but is not a dictState");
+            return false;
+        }
+
+        var changeRequest = new ChangeRequest(Ilp);
+        changeRequest.CreateState(new DictionaryState<StringState, IBaseState>(path));
+        return Send(changeRequest, "create the root of the workstation templates");
+    }
+
+    public bool TryLoadTemplates(out List<WorkstationTemplateRecord> templates)
+    {
+        templates = [];
+        var path = WorkstationConstants.Paths.TEMPLATES;
+
+        if (!Ilp.TryGetState(path, out var state))
+        {
+            // created by TryEnsureTemplateRoot just before; nothing to load yet
+            Logging.Log(LogLevel.Warning, $"{LOG_PREFIX}[{nameof(TryLoadTemplates)}] {path} not found, no templates loaded");
+            return true;
+        }
+
+        if (state is not DictionaryState<StringState, IBaseState> root)
+        {
+            Logging.Log(LogLevel.Error, $"{LOG_PREFIX}[{nameof(TryLoadTemplates)}] {path} is not a dictState");
+            return false;
+        }
+
+        foreach (var templateState in root.Values)
+        {
+            if (WorkstationTemplateIlpMapper.TryParse(templateState, out var template))
+            {
+                templates.Add(template);
+            }
+        }
+
+        return true;
+    }
+
+    public bool TryCreateTemplate(WorkstationTemplateRecord template)
+    {
+        var changeRequest = new ChangeRequest(Ilp);
+        changeRequest.CreateState(WorkstationTemplateIlpMapper.ToIlpState(template));
+        return Send(changeRequest, $"create workstation template {template.Name}");
+    }
+
+    public bool TryApplyTemplateChange(WorkstationTemplateRecord template, bool delete, IReadOnlyList<WorkstationRecord> workstations)
+    {
+        var changeRequest = new ChangeRequest(Ilp);
+        var path = WorkstationConstants.Paths.TemplateOf(template.Id);
+        var found = Ilp.TryGetState(path, out var state);
+
+        if (delete)
+        {
+            if (found)
+            {
+                changeRequest.DeleteState(state!);
+            }
+            else
+            {
+                Logging.Log(LogLevel.Warning, $"{LOG_PREFIX}[{nameof(TryApplyTemplateChange)}] Template {template.Id} is already gone from ilp: {path}");
+            }
+        }
+        else
+        {
+            if (!found || state is not DictionaryState<StringState, IBaseState> templateState)
+            {
+                Logging.Log(LogLevel.Error, $"{LOG_PREFIX}[{nameof(TryApplyTemplateChange)}] Template {template.Id} not found on ilp or not a dictState: {path}");
+                return false;
+            }
+
+            WorkstationTemplateIlpMapper.ApplyMutableFields(templateState, template);
+            changeRequest.ChangeState(templateState);
+        }
+
+        foreach (var workstation in workstations)
+        {
+            var workstationPath = WorkstationConstants.Paths.Of(workstation.Id);
+            if (!Ilp.TryGetState(workstationPath, out var existing) || existing is not DictionaryState<StringState, IBaseState> workstationState)
+            {
+                // nothing is sent: the template must not change without all of its workstations
+                Logging.Log(LogLevel.Error, $"{LOG_PREFIX}[{nameof(TryApplyTemplateChange)}] Workstation {workstation.Id} not found on ilp: {workstationPath}");
+                return false;
+            }
+
+            WorkstationIlpMapper.ApplyMutableFields(workstationState, workstation);
+            changeRequest.ChangeState(workstationState);
+        }
+
+        if (delete && !found && workstations.Count == 0)
+        {
+            return true;
+        }
+
+        return Send(changeRequest, $"{(delete ? "delete" : "change")} workstation template {template.Name} with {workstations.Count} workstations");
+    }
+
     private bool Send(ChangeRequest changeRequest, string description)
     {
         var result = Ilp.SendChangeRequest(changeRequest);
@@ -169,6 +298,13 @@ internal static class WorkstationIlpMapper
         public const string VERSION = "Version";
         public const string CREATE_REQUEST_ID = "CreateRequestId";
         public const string LAST_REQUEST_ID = "LastRequestId";
+
+        /// <summary>FEATURE-2026-007: one of WorkstationConstants.Types.ALL, written once at the creation; missing or '' = EMT. The key TypeId of an earlier schema stays ignored.</summary>
+        public const string TYPE = "Type";
+        /// <summary>FEATURE-2026-007: the id of a template or "" for none; optional like <see cref="ERROR_CODE_IDS"/>.</summary>
+        public const string TEMPLATE_ID = "TemplateId";
+        /// <summary>FEATURE-2026-007 (LongState): the version of the last change by a user; missing = <see cref="VERSION"/>.</summary>
+        public const string EDIT_VERSION = "EditVersion";
     }
 
     public static DictionaryState<StringState, IBaseState> ToIlpState(WorkstationRecord record)
@@ -178,6 +314,8 @@ internal static class WorkstationIlpMapper
             [new StringState(Keys.ID)] = new StringState(record.Id.ToString()),
             [new StringState(Keys.CODE)] = new StringState(record.Code),
             [new StringState(Keys.CODE_KEY)] = new StringState(record.CodeKey),
+            // the type never changes after the creation (BR-04)
+            [new StringState(Keys.TYPE)] = new StringState(record.Type),
             [new StringState(Keys.CREATED_BY)] = new StringState(record.CreatedBy.ToString()),
             [new StringState(Keys.CREATED_BY_NAME)] = new StringState(record.CreatedByName),
             [new StringState(Keys.CREATED_AT)] = new LongState(record.CreatedAt),
@@ -197,6 +335,8 @@ internal static class WorkstationIlpMapper
         SetIfChanged(state, Keys.ERROR_CODE_IDS, new StringState(string.Join(",", record.ErrorCodeIds)));
         SetIfChanged(state, Keys.CURRENT_USER_ID, new StringState(record.CurrentUserId?.ToString() ?? string.Empty));
         SetIfChanged(state, Keys.LOCATION_ID, new StringState(record.LocationId?.ToString() ?? string.Empty));
+        SetIfChanged(state, Keys.TEMPLATE_ID, new StringState(record.TemplateId?.ToString() ?? string.Empty));
+        SetIfChanged(state, Keys.EDIT_VERSION, new LongState(record.EditVersion));
         SetIfChanged(state, Keys.HISTORY, new StringState(WorkstationHistoryJson.Serialize(record.History)));
         SetIfChanged(state, Keys.CHANGED_BY, new StringState(record.ChangedBy.ToString()));
         SetIfChanged(state, Keys.CHANGED_BY_NAME, new StringState(record.ChangedByName));
@@ -247,7 +387,7 @@ internal static class WorkstationIlpMapper
         [new StringState(WorkstationPosition.FLOOR_RANGE_KEY)] = new StringState(position.FloorRange),
     };
 
-    private static void SetIfChanged(DictionaryState<StringState, IBaseState> state, string key, IPrimitiveState value)
+    internal static void SetIfChanged(DictionaryState<StringState, IBaseState> state, string key, IPrimitiveState value)
     {
         var stateKey = new StringState(key);
         if (state.TryGetValue(stateKey, out var existing) && existing is IPrimitiveState existingPrimitive && existingPrimitive.GetType() == value.GetType() && existingPrimitive.GetValue.Equals(value.GetValue))
@@ -315,6 +455,10 @@ internal static class WorkstationIlpMapper
             ErrorCodeIds = dict.TryGetString(Keys.ERROR_CODE_IDS, out var errorCodeIds) ? ParseIds(errorCodeIds) : [],
             CurrentUserId = dict.TryGetString(Keys.CURRENT_USER_ID, out var currentUserId) && Guid.TryParse(currentUserId, out var currentUser) && currentUser != Guid.Empty ? currentUser : null,
             LocationId = dict.TryGetString(Keys.LOCATION_ID, out var locationId) && Guid.TryParse(locationId, out var location) && location != Guid.Empty ? location : null,
+            // FEATURE-2026-007: written before = EMT, no template, edited last at its current version (07 §5)
+            Type = dict.TryGetString(Keys.TYPE, out var type) && !string.IsNullOrWhiteSpace(type) ? type : WorkstationConstants.Types.DEFAULT,
+            TemplateId = dict.TryGetString(Keys.TEMPLATE_ID, out var templateId) && Guid.TryParse(templateId, out var template) && template != Guid.Empty ? template : null,
+            EditVersion = dict.TryGetLong(Keys.EDIT_VERSION, out var editVersion) ? editVersion : version,
             CreatedBy = createdById,
             CreatedByName = createdByName,
             CreatedAt = createdAt,
@@ -330,7 +474,7 @@ internal static class WorkstationIlpMapper
     }
 
     /// <summary>"id,id,…" → ids; parts that are no id are skipped, duplicates removed.</summary>
-    private static List<Guid> ParseIds(string text) =>
+    internal static List<Guid> ParseIds(string text) =>
         text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(part => Guid.TryParse(part, out var id) ? id : Guid.Empty)
             .Where(id => id != Guid.Empty)

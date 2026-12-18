@@ -37,34 +37,44 @@ public class WorkstationPushService : IWorkstationObserver
     private readonly Func<Guid, bool> CanRead;
     private readonly WorkstationConfig Config;
     private readonly IWorkstationLocationDirectory? Locations;
+    private readonly Func<Guid, string?>? TemplateNames;
 
     /// <param name="locations">Gives the summary its LocationName (FEATURE-2026-005); null = LocationName is always ''.</param>
-    public WorkstationPushService(IWorkstationSender sender, WorkstationSubscriberRegistry subscribers, Func<Guid, bool> canRead, WorkstationConfig config, IWorkstationLocationDirectory? locations = null)
+    /// <param name="templateNames">FEATURE-2026-007: gives the summary its TemplateName (the current name of a template); null = always ''.</param>
+    public WorkstationPushService(IWorkstationSender sender, WorkstationSubscriberRegistry subscribers, Func<Guid, bool> canRead, WorkstationConfig config, IWorkstationLocationDirectory? locations = null,
+        Func<Guid, string?>? templateNames = null)
     {
         Sender = sender;
         Subscribers = subscribers;
         CanRead = canRead;
         Config = config;
         Locations = locations;
+        TemplateNames = templateNames;
     }
 
     /// <param name="resolveLocationName">The current name of a location of GroupManager, null when unknown (see <see cref="WorkstationRecord.ToSummaryJson"/>).</param>
-    public static JArray CreateMessage(Guid workstationId, WorkstationRecord? workstation, WorkstationChangeType changeType, WorkstationConfig config, Func<Guid, string?>? resolveLocationName = null) => new()
+    /// <param name="resolveTemplateName">FEATURE-2026-007: the current name of a template, null when unknown.</param>
+    public static JArray CreateMessage(Guid workstationId, WorkstationRecord? workstation, WorkstationChangeType changeType, WorkstationConfig config, Func<Guid, string?>? resolveLocationName = null,
+        Func<Guid, string?>? resolveTemplateName = null) => new()
     {
         new JObject
         {
             [Constants.Frontend.ID] = Constants.Frontend.EMT_GUID,
             [WorkstationConstants.Push.CHANGED] = workstationId.ToString(),
             ["ChangeType"] = changeType.ToString(),
-            ["Workstation"] = workstation?.ToSummaryJson(config, resolveLocationName) ?? (JToken)JValue.CreateNull(),
+            ["Workstation"] = workstation?.ToSummaryJson(config, resolveLocationName, resolveTemplateName) ?? (JToken)JValue.CreateNull(),
         },
     };
 
+    /// <summary>
+    /// FEATURE-2026-007: also called when a template was renamed, for every workstation using it (not written, same Version), so the
+    /// summary brings the new TemplateName (07 §2.1).
+    /// </summary>
     public void OnWorkstationChanged(Guid workstationId, WorkstationRecord? workstation, WorkstationChangeType changeType)
     {
         // the name is only needed when the workstation has a location
         var locationName = workstation?.LocationId is not null ? WorkstationLocationNames.CreateResolver(Locations) : null;
-        var message = CreateMessage(workstationId, workstation, changeType, Config, locationName);
+        var message = CreateMessage(workstationId, workstation, changeType, Config, locationName, TemplateNames);
 
         foreach (var (websocketId, userId) in Subscribers.GetAll())
         {

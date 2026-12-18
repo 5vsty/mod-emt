@@ -72,6 +72,7 @@ public class WorkstationConfigTests
 
         Assert.IsNull(module);
         Assert.AreEqual(0, ilp.Sent.Count, "no root on ILP");
+        Assert.IsFalse(ilp.States.ContainsKey(WorkstationConstants.Paths.TEMPLATES), "no root of the templates either (FEATURE-2026-007, AC-34)");
         Assert.AreEqual(0, fes.MessageHandlers.Count, "no table");
 
         Assert.IsNull(WorkstationModule.Build(ilp, fes, permissions, new JObject(), 1000, new Translations("none"), new FakeClock()), "missing block");

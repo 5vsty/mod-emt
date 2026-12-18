@@ -617,4 +617,29 @@ public class WorkstationReportFilterTests
         CollectionAssert.AreEqual(new[] { "NET-03", "PRN-02", "SCAN-01" }, ReportFilterEnvironment.CodesOf(env.Form(ReportFilterEnvironment.Ben)));
         CollectionAssert.AreEqual(new[] { "PRN-02", "SCAN-01" }, ReportFilterEnvironment.CodesOf(env.Form(ReportFilterEnvironment.Anna)));
     }
+
+    /// <summary>
+    /// UT-PRP-02 (FEATURE-2026-007, AC-18): the codes a template gives its workstations are the codes their users report from; when the
+    /// template changes its codes, the report page follows at once through the existing scope of FEATURE-2026-003.
+    /// </summary>
+    [TestMethod]
+    public void UT_PRP_02_After_a_template_changed_its_codes_the_user_of_a_workstation_using_it_reports_from_the_new_ones()
+    {
+        var env = new ReportFilterEnvironment();
+        var template = env.Workstations.CreateTemplate(ReportFilterEnvironment.Mia, "t1", "Đóng gói", [env.Scan, env.Prn]).Value!.Template;
+        foreach (var (code, user) in new[] { ("WS-A", ReportFilterEnvironment.Anna), ("WS-B", ReportFilterEnvironment.Ben) })
+        {
+            var created = env.Workstations.Create(ReportFilterEnvironment.Mia, code, new WorkstationInput { Code = code, TemplateSent = true, TemplateId = template.Id, CurrentUserSent = true, CurrentUserId = user });
+            Assert.IsTrue(created.Successful, created.Reason);
+        }
+
+        CollectionAssert.AreEqual(new[] { "PRN-02", "SCAN-01" }, ReportFilterEnvironment.CodesOf(env.Form(ReportFilterEnvironment.Ben)));
+
+        Assert.IsTrue(env.Workstations.UpdateTemplate(ReportFilterEnvironment.Mia, template.Id, null, [env.Scan, env.Net]).Successful);
+
+        CollectionAssert.AreEqual(new[] { "NET-03", "SCAN-01" }, ReportFilterEnvironment.CodesOf(env.Form(ReportFilterEnvironment.Ben)));
+        Assert.IsTrue(env.Form(ReportFilterEnvironment.Ben).WorkstationScoped);
+        Assert.AreEqual(Reasons.ERROR_CODE_NOT_ASSIGNED, env.Submit(ReportFilterEnvironment.Ben, env.Prn).Reason, "the code the template dropped");
+        Assert.IsTrue(env.Submit(ReportFilterEnvironment.Ben, env.Net).Successful, "the code the template added");
+    }
 }

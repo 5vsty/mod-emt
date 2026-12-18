@@ -16,7 +16,8 @@ namespace FSDEV.MOD.Emt.Emt_Server.Workstations;
 
 /// <summary>
 /// The FES message handler of the workstations, registered next to the EMT handler (05 ADR-007): it only reacts to messages with the
-/// EMT id that contain one of the five func*Workstation* requests (07 §3.3); the EMT handler ignores these keys. The permission is checked
+/// EMT id that contain one of the func*Workstation* requests (07 §3.3; FEATURE-2026-007 adds the four of the templates); the EMT handler
+/// ignores these keys. The permission is checked
 /// at the start of every request (Read; Create/Edit/Delete together with Read). Without a service (the start of the workstations failed)
 /// every allowed request is answered with Unavailable (AC-54).
 /// </summary>
@@ -50,6 +51,11 @@ public class WorkstationMessageHandler
             [Requests.GET_OPTIONS] = (Responses.GET_OPTIONS, [WorkstationPermissions.READ], HandleGetOptions),
             // Create or Edit is checked by the service (either one is enough)
             [Requests.ASSIGN_ACCOUNT] = (Responses.ASSIGN_ACCOUNT, [WorkstationPermissions.READ], HandleAssignAccount),
+            // FEATURE-2026-007 (07 §2.2): the templates of error codes; creating one needs Create or Edit, checked by the service
+            [Requests.GET_TEMPLATES] = (Responses.GET_TEMPLATES, [WorkstationPermissions.READ], HandleGetTemplates),
+            [Requests.CREATE_TEMPLATE] = (Responses.CREATE_TEMPLATE, [WorkstationPermissions.READ], HandleCreateTemplate),
+            [Requests.UPDATE_TEMPLATE] = (Responses.UPDATE_TEMPLATE, [WorkstationPermissions.READ, WorkstationPermissions.EDIT], HandleUpdateTemplate),
+            [Requests.DELETE_TEMPLATE] = (Responses.DELETE_TEMPLATE, [WorkstationPermissions.READ, WorkstationPermissions.EDIT], HandleDeleteTemplate),
         };
     }
 
@@ -119,8 +125,9 @@ public class WorkstationMessageHandler
         // the locations of GroupManager are read once for the whole snapshot, and only when a workstation has one
         var workstations = result.Value!.Workstations;
         var locationName = workstations.Any(workstation => workstation.LocationId is not null) ? Service.GetLocationNameResolver() : null;
+        Func<Guid, string?> templateName = Service.ResolveTemplateName;
         var response = CreateResponse(Responses.GET_SNAPSHOT, token, true);
-        response["Workstations"] = new JArray(workstations.Select(workstation => workstation.ToSummaryJson(Config, locationName)));
+        response["Workstations"] = new JArray(workstations.Select(workstation => workstation.ToSummaryJson(Config, locationName, templateName)));
         return response;
     }
 
@@ -183,7 +190,7 @@ public class WorkstationMessageHandler
     private JObject ToDetailJson(WorkstationRecord workstation)
     {
         var service = Service!;
-        return workstation.ToDetailJson(Config, service.ResolveUserName, workstation.LocationId is null ? null : service.GetLocationNameResolver());
+        return workstation.ToDetailJson(Config, service.ResolveUserName, workstation.LocationId is null ? null : service.GetLocationNameResolver(), service.ResolveTemplateName);
     }
 
     private JObject HandleCreate(WsMessageContext<EmtSession, EmtWebsocket> context, JObject message, JToken token)
@@ -290,6 +297,134 @@ public class WorkstationMessageHandler
         return response;
     }
 
+    // ---- FEATURE-2026-007: templates (07 §2.2) ----
+
+    /// <summary>Templates: every WorkstationTemplate sorted by name (regardless of the case).</summary>
+    private JObject HandleGetTemplates(WsMessageContext<EmtSession, EmtWebsocket> context, JObject message, JToken token)
+    {
+        var result = Service!.GetTemplates(context.session.UserGuid);
+        if (!result.Successful)
+        {
+            return CreateFailure(Responses.GET_TEMPLATES, token, result);
+        }
+
+        var response = CreateResponse(Responses.GET_TEMPLATES, token, true);
+        response[Fields.TEMPLATES] = new JArray(result.Value!.Select(info => info.Template.ToJson(info.WorkstationCount)));
+        return response;
+    }
+
+    /// <summary>{ Name, ErrorCodeIds }, token = ClientRequestId → Template, Duplicate.</summary>
+    private JObject HandleCreateTemplate(WsMessageContext<EmtSession, EmtWebsocket> context, JObject message, JToken token)
+    {
+        if (!TryGetRequestId(token, out var clientRequestId))
+        {
+            return CreateInvalidPayload(Responses.CREATE_TEMPLATE, token, Requests.CREATE_TEMPLATE);
+        }
+
+        if (!TryReadOptionalText(message, Fields.NAME, out var name))
+        {
+            return CreateInvalidPayload(Responses.CREATE_TEMPLATE, token, Fields.NAME);
+        }
+
+        if (!TryReadErrorCodeIds(message, out var errorCodeIds))
+        {
+            return CreateInvalidPayload(Responses.CREATE_TEMPLATE, token, Fields.ERROR_CODE_IDS);
+        }
+
+        var result = Service!.CreateTemplate(context.session.UserGuid, clientRequestId, name, errorCodeIds);
+        if (!result.Successful)
+        {
+            return CreateFailure(Responses.CREATE_TEMPLATE, token, result);
+        }
+
+        var response = CreateResponse(Responses.CREATE_TEMPLATE, token, true);
+        response[Fields.TEMPLATE] = result.Value!.Template.ToJson(result.Value.WorkstationCount);
+        response[Fields.DUPLICATE] = result.Value.Duplicate;
+        return response;
+    }
+
+    /// <summary>{ TemplateId, Name?, ErrorCodeIds? } (at least one of the two), token = ClientRequestId → Template, AffectedWorkstationIds.</summary>
+    private JObject HandleUpdateTemplate(WsMessageContext<EmtSession, EmtWebsocket> context, JObject message, JToken token)
+    {
+        if (!TryGetRequestId(token, out _))
+        {
+            return CreateInvalidPayload(Responses.UPDATE_TEMPLATE, token, Requests.UPDATE_TEMPLATE);
+        }
+
+        if (!TryGetTemplateId(message, out var templateId))
+        {
+            return CreateInvalidPayload(Responses.UPDATE_TEMPLATE, token, Fields.TEMPLATE_ID);
+        }
+
+        if (!TryReadOptionalText(message, Fields.NAME, out var name))
+        {
+            return CreateInvalidPayload(Responses.UPDATE_TEMPLATE, token, Fields.NAME);
+        }
+
+        if (!TryReadErrorCodeIds(message, out var errorCodeIds))
+        {
+            return CreateInvalidPayload(Responses.UPDATE_TEMPLATE, token, Fields.ERROR_CODE_IDS);
+        }
+
+        if (name is null && errorCodeIds is null)
+        {
+            return CreateInvalidPayload(Responses.UPDATE_TEMPLATE, token, Fields.NAME);
+        }
+
+        var result = Service!.UpdateTemplate(context.session.UserGuid, templateId, name, errorCodeIds);
+        if (!result.Successful)
+        {
+            return CreateFailure(Responses.UPDATE_TEMPLATE, token, result);
+        }
+
+        var response = CreateResponse(Responses.UPDATE_TEMPLATE, token, true);
+        response[Fields.TEMPLATE] = result.Value!.Template.ToJson(result.Value.WorkstationCount);
+        response[Fields.AFFECTED_WORKSTATION_IDS] = new JArray(result.Value.AffectedWorkstationIds.Select(id => id.ToString()));
+        return response;
+    }
+
+    /// <summary>{ TemplateId }, token = RequestId → TemplateId, AffectedWorkstationIds.</summary>
+    private JObject HandleDeleteTemplate(WsMessageContext<EmtSession, EmtWebsocket> context, JObject message, JToken token)
+    {
+        if (!TryGetTemplateId(message, out var templateId))
+        {
+            return CreateInvalidPayload(Responses.DELETE_TEMPLATE, token, Fields.TEMPLATE_ID);
+        }
+
+        var result = Service!.DeleteTemplate(context.session.UserGuid, templateId);
+        if (!result.Successful)
+        {
+            return CreateFailure(Responses.DELETE_TEMPLATE, token, result);
+        }
+
+        var response = CreateResponse(Responses.DELETE_TEMPLATE, token, true);
+        response[Fields.TEMPLATE_ID] = result.Value!.TemplateId.ToString();
+        response[Fields.AFFECTED_WORKSTATION_IDS] = new JArray(result.Value.AffectedWorkstationIds.Select(id => id.ToString()));
+        return response;
+    }
+
+    /// <summary>The field TemplateId: an id string other than the empty guid.</summary>
+    private static bool TryGetTemplateId(JObject message, out Guid templateId) =>
+        message.TryGetGuid(Fields.TEMPLATE_ID, out templateId, out _) && templateId != Guid.Empty;
+
+    /// <summary>A text field: absent or null = not sent (null), a string = its value; any other JSON type is not a valid payload.</summary>
+    private static bool TryReadOptionalText(JObject message, string field, out string? text)
+    {
+        text = null;
+        if (!message.TryGetValue(field, out var token) || token.Type == JTokenType.Null)
+        {
+            return true;
+        }
+
+        if (token.Type != JTokenType.String)
+        {
+            return false;
+        }
+
+        text = token.Value<string>();
+        return true;
+    }
+
     // ---- payload ----
 
     /// <summary>
@@ -340,9 +475,25 @@ public class WorkstationMessageHandler
 
         // FEATURE-2026-005: absent = not sent (an update keeps the stored location)
         var locationSent = message.TryGetValue(Fields.LOCATION_ID, out var locationToken);
-        if (!TryReadOptionalLocationId(locationToken, out var locationId))
+        if (!TryReadOptionalId(locationToken, out var locationId))
         {
             invalidField = Fields.LOCATION_ID;
+            return false;
+        }
+
+        // FEATURE-2026-007: Type absent = not sent; null or a string = sent (the service rejects null and '' on create)
+        var typeSent = message.TryGetValue(Fields.TYPE, out var typeToken);
+        if (typeSent && typeToken!.Type != JTokenType.String && typeToken.Type != JTokenType.Null)
+        {
+            invalidField = Fields.TYPE;
+            return false;
+        }
+
+        // FEATURE-2026-007: TemplateId absent = not sent (an update keeps the template); null or "" = no template
+        var templateSent = message.TryGetValue(Fields.TEMPLATE_ID, out var templateToken);
+        if (!TryReadOptionalId(templateToken, out var templateId))
+        {
+            invalidField = Fields.TEMPLATE_ID;
             return false;
         }
 
@@ -360,14 +511,18 @@ public class WorkstationMessageHandler
             CurrentUserId = currentUserId,
             LocationSent = locationSent,
             LocationId = locationId,
+            TypeSent = typeSent,
+            Type = typeSent && typeToken!.Type == JTokenType.String ? typeToken.Value<string>() : null,
+            TemplateSent = templateSent,
+            TemplateId = templateId,
         };
         return true;
     }
 
-    /// <summary>LocationId: null, "" or the empty guid = no location; otherwise an id string. Anything else is not a valid payload.</summary>
-    private static bool TryReadOptionalLocationId(JToken? token, out Guid? locationId)
+    /// <summary>LocationId, TemplateId: null, "" or the empty guid = none; otherwise an id string. Anything else is not a valid payload.</summary>
+    private static bool TryReadOptionalId(JToken? token, out Guid? id)
     {
-        locationId = null;
+        id = null;
         if (token is null || token.Type == JTokenType.Null)
         {
             return true;
@@ -389,7 +544,7 @@ public class WorkstationMessageHandler
             return false;
         }
 
-        locationId = parsed == Guid.Empty ? null : parsed;
+        id = parsed == Guid.Empty ? null : parsed;
         return true;
     }
 

@@ -29,6 +29,26 @@ public static class WorkstationConstants
     /// </summary>
     public const string CODE_PREFIX = "WS";
 
+    /// <summary>
+    /// FEATURE-2026-007 (05 ADR-01): the type of a workstation, chosen when it is created and never changed after. A record without a type
+    /// (written before) is <see cref="DEFAULT"/>. Only <see cref="EMT"/> has error codes, a template and an account (05 ADR-05).
+    /// vis-emt has the same list in WORKSTATION_TYPES (same order, same casing).
+    /// </summary>
+    public static class Types
+    {
+        public const string EMT = "EMT";
+        public const string INSTRUCTIONS = "Instructions";
+        public const string DEVICE_MANAGER = "DeviceManager";
+        public const string NOTIFICATIONS = "Notifications";
+
+        public const string DEFAULT = EMT;
+
+        public static readonly IReadOnlyList<string> ALL = [EMT, INSTRUCTIONS, DEVICE_MANAGER, NOTIFICATIONS];
+
+        /// <summary>One of <see cref="ALL"/>, compared exactly (casing included).</summary>
+        public static bool IsKnown(string? type) => type is not null && ALL.Contains(type, StringComparer.Ordinal);
+    }
+
     /// <summary>The history of a workstation (window section "History", shown like DeviceManager's history).</summary>
     public static class History
     {
@@ -53,6 +73,15 @@ public static class WorkstationConstants
 
         /// <summary>The location of GroupManager (FEATURE-2026-005); old and new value are the names, as DeviceManager writes them.</summary>
         public const string LOCATION = "LocationId";
+
+        /// <summary>FEATURE-2026-007: the template of the workstation; old and new value are the names of the templates at that time ('' = none).</summary>
+        public const string TEMPLATE = "Template";
+
+        /// <summary>
+        /// FEATURE-2026-007: only next to <see cref="ERROR_CODES"/> in an entry written because the template changed its error codes; old value '',
+        /// new value the name of the template.
+        /// </summary>
+        public const string TEMPLATE_SOURCE = "TemplateSource";
     }
 
     public static class Tables
@@ -65,6 +94,11 @@ public static class WorkstationConstants
         public const string WORKSTATIONS = $"{Constants.Ilp.Paths.ROOT}/Workstations";
 
         public static string Of(Guid workstationId) => $"{WORKSTATIONS}/{workstationId}";
+
+        /// <summary>FEATURE-2026-007: the templates of error codes (05 ADR-02); only the workstation part of EMT reads and writes them.</summary>
+        public const string TEMPLATES = $"{Constants.Ilp.Paths.ROOT}/WorkstationTemplates";
+
+        public static string TemplateOf(Guid templateId) => $"{TEMPLATES}/{templateId}";
     }
 
     public static class Config
@@ -93,6 +127,20 @@ public static class WorkstationConstants
         public const string ASSIGN_ACCOUNT = "funcAssignWorkstationAccount";
 
         public static readonly IReadOnlyList<string> ALL = [GET_SNAPSHOT, GET, CREATE, UPDATE, DELETE, GET_OPTIONS];
+
+        // FEATURE-2026-007 (07 §2.2): the templates of error codes; not in ALL either
+
+        /// <summary>Every template with the number of workstations using it; needs Read.</summary>
+        public const string GET_TEMPLATES = "funcGetWorkstationTemplates";
+
+        /// <summary>Saves the error codes shown in the window as a new template; needs Read and Create or Edit (checked by the service).</summary>
+        public const string CREATE_TEMPLATE = "funcCreateWorkstationTemplate";
+
+        /// <summary>Renames a template and/or changes its error codes (written to every workstation using it); needs Read and Edit.</summary>
+        public const string UPDATE_TEMPLATE = "funcUpdateWorkstationTemplate";
+
+        /// <summary>Deletes a template; the workstations using it keep their error codes without a template. Needs Read and Edit.</summary>
+        public const string DELETE_TEMPLATE = "funcDeleteWorkstationTemplate";
     }
 
     public static class Responses
@@ -104,6 +152,10 @@ public static class WorkstationConstants
         public const string DELETE = "funcResponseDeleteWorkstation";
         public const string GET_OPTIONS = "funcResponseGetWorkstationOptions";
         public const string ASSIGN_ACCOUNT = "funcResponseAssignWorkstationAccount";
+        public const string GET_TEMPLATES = "funcResponseGetWorkstationTemplates";
+        public const string CREATE_TEMPLATE = "funcResponseCreateWorkstationTemplate";
+        public const string UPDATE_TEMPLATE = "funcResponseUpdateWorkstationTemplate";
+        public const string DELETE_TEMPLATE = "funcResponseDeleteWorkstationTemplate";
     }
 
     public static class Push
@@ -153,6 +205,47 @@ public static class WorkstationConstants
 
         /// <summary>The workstation already has another account; <see cref="Requests.ASSIGN_ACCOUNT"/> never replaces it (FEATURE-2026-006).</summary>
         public const string ACCOUNT_ALREADY_SET = "WORKSTATION_ACCOUNT_ALREADY_SET";
+
+        // FEATURE-2026-007 (07 §3, §4)
+
+        /// <summary>Create: Type was sent as null or ''.</summary>
+        public const string TYPE_REQUIRED = "WORKSTATION_TYPE_REQUIRED";
+
+        /// <summary>Create: Type is not one of <see cref="Types.ALL"/>.</summary>
+        public const string TYPE_INVALID = "WORKSTATION_TYPE_INVALID";
+
+        /// <summary>Update: Type was sent and differs from the type of the workstation.</summary>
+        public const string TYPE_IMMUTABLE = "WORKSTATION_TYPE_IMMUTABLE";
+
+        /// <summary>A workstation of a type other than <see cref="Types.EMT"/> cannot have error codes.</summary>
+        public const string ERROR_CODES_NOT_ALLOWED = "WORKSTATION_ERROR_CODES_NOT_ALLOWED";
+
+        /// <summary>A workstation of a type other than <see cref="Types.EMT"/> cannot use a template.</summary>
+        public const string TEMPLATE_NOT_ALLOWED = "WORKSTATION_TEMPLATE_NOT_ALLOWED";
+
+        /// <summary>A workstation of a type other than <see cref="Types.EMT"/> has no account (create with CurrentUserId, <see cref="Requests.ASSIGN_ACCOUNT"/>).</summary>
+        public const string ACCOUNT_NOT_ALLOWED = "WORKSTATION_ACCOUNT_NOT_ALLOWED";
+
+        /// <summary>The template the workstation would use does not exist (any more).</summary>
+        public const string TEMPLATE_NOT_FOUND = "WORKSTATION_TEMPLATE_NOT_FOUND";
+
+        /// <summary>The workstation uses a template, the error codes sent are not the ones of the template.</summary>
+        public const string ERROR_CODES_FROM_TEMPLATE = "WORKSTATION_ERROR_CODES_FROM_TEMPLATE";
+
+        /// <summary>The name of a template is empty after trimming.</summary>
+        public const string TEMPLATE_NAME_REQUIRED = "WORKSTATION_TEMPLATE_NAME_REQUIRED";
+
+        /// <summary>The name of a template is longer than <see cref="TemplateLimits.NAME_MAX_LENGTH"/>.</summary>
+        public const string TEMPLATE_NAME_TOO_LONG = "WORKSTATION_TEMPLATE_NAME_TOO_LONG";
+
+        /// <summary>Another template has the same name (trimmed, regardless of the case).</summary>
+        public const string TEMPLATE_NAME_EXISTS = "WORKSTATION_TEMPLATE_NAME_EXISTS";
+
+        /// <summary>A template has at least <see cref="TemplateLimits.ERROR_CODES_MIN"/> error code.</summary>
+        public const string TEMPLATE_ERROR_CODES_REQUIRED = "WORKSTATION_TEMPLATE_ERROR_CODES_REQUIRED";
+
+        /// <summary>A template has at most <see cref="TemplateLimits.ERROR_CODES_MAX"/> error codes.</summary>
+        public const string TEMPLATE_ERROR_CODES_TOO_MANY = "WORKSTATION_TEMPLATE_ERROR_CODES_TOO_MANY";
     }
 
     /// <summary>Field names used in ValidationErrors[].Field and in the payloads.</summary>
@@ -179,6 +272,33 @@ public static class WorkstationConstants
         /// <summary>Only in a response rejected with <see cref="MessageKeys.USER_ALREADY_ASSIGNED"/>: the workstation the user is assigned to.</summary>
         public const string ASSIGNED_WORKSTATION_CODE = "AssignedWorkstationCode";
         public const string ASSIGNED_WORKSTATION_NAME = "AssignedWorkstationName";
+
+        // FEATURE-2026-007 (07 §1, §2)
+
+        /// <summary>One of <see cref="Types.ALL"/>; always in the summary.</summary>
+        public const string TYPE = "Type";
+
+        /// <summary>The template the workstation uses; null = its error codes are chosen by hand.</summary>
+        public const string TEMPLATE_ID = "TemplateId";
+
+        /// <summary>The current name of <see cref="TEMPLATE_ID"/>, looked up when the workstation is read; '' = none.</summary>
+        public const string TEMPLATE_NAME = "TemplateName";
+
+        /// <summary>One WorkstationTemplate in a response.</summary>
+        public const string TEMPLATE = "Template";
+
+        /// <summary>Every WorkstationTemplate in the response of <see cref="Requests.GET_TEMPLATES"/>.</summary>
+        public const string TEMPLATES = "Templates";
+
+        /// <summary>The number of workstations using a template when the response was made.</summary>
+        public const string WORKSTATION_COUNT = "WorkstationCount";
+
+        /// <summary>The workstations written again because a template changed its error codes or was deleted.</summary>
+        public const string AFFECTED_WORKSTATION_IDS = "AffectedWorkstationIds";
+
+        /// <summary>A resent create: the response carries what the first request created.</summary>
+        public const string DUPLICATE = "Duplicate";
+        public const string VERSION = "Version";
     }
 
     /// <summary>03 § Data constraints v0.4 and 07 §3.3.</summary>
@@ -196,5 +316,15 @@ public static class WorkstationConstants
         public const int Z_MAX = 10000;
         public const int FLOOR_MIN = 0;
         public const int FLOOR_MAX = 999;
+    }
+
+    /// <summary>FEATURE-2026-007 (03 § Data constraints, 07 §3): vis-emt has the same numbers in WORKSTATION_TEMPLATE_LIMITS.</summary>
+    public static class TemplateLimits
+    {
+        public const int NAME_MAX_LENGTH = 100;
+        public const int ERROR_CODES_MIN = 1;
+
+        /// <summary>As many as a workstation may get (<see cref="Limits.ERROR_CODES_MAX"/>).</summary>
+        public const int ERROR_CODES_MAX = Limits.ERROR_CODES_MAX;
     }
 }

@@ -131,14 +131,30 @@ public sealed class WorkstationModule
             return false;
         }
 
+        // FEATURE-2026-007: the root of the templates, next to the roots of the workstations
+        if (!store.TryEnsureTemplateRoot())
+        {
+            Logging.Log(LogLevel.Error, $"{LOG_PREFIX} Cannot create the root of the workstation templates on ILP");
+            return false;
+        }
+
         if (!store.TryLoadAll(out var records))
         {
             Logging.Log(LogLevel.Error, $"{LOG_PREFIX} Cannot read the workstations from ILP");
             return false;
         }
 
+        if (!store.TryLoadTemplates(out var loadedTemplates))
+        {
+            Logging.Log(LogLevel.Error, $"{LOG_PREFIX} Cannot read the workstation templates from ILP");
+            return false;
+        }
+
         var index = new WorkstationIndex();
         index.Load(records);
+        var templates = new WorkstationTemplateIndex();
+        templates.Load(loadedTemplates);
+        WarnAboutBrokenLinks(records, templates);
 
         // the AMF table checks no permissions, so it only gets a client that does
         var tableClient = new AuthorizingFesClient(fesClient, Guid.Parse(WorkstationConstants.Tables.WORKSTATION_LIST), userId => permissions.HasPermission(userId, WorkstationConstants.Permissions.READ));
@@ -150,14 +166,38 @@ public sealed class WorkstationModule
 
         listTable.Load(index.GetAll());
 
-        var workstations = new WorkstationService(store, index, permissions, config, clock, catalog, codeGenerator, locations);
+        var workstations = new WorkstationService(store, index, permissions, config, clock, catalog, codeGenerator, locations, templates);
         workstations.AddObserver(listTable);
-        workstations.AddObserver(new WorkstationPushService(new FesWorkstationSender(fesClient), subscribers, workstations.CanRead, config, locations));
+        workstations.AddObserver(new WorkstationPushService(new FesWorkstationSender(fesClient), subscribers, workstations.CanRead, config, locations, workstations.ResolveTemplateName));
 
-        Logging.Log(LogLevel.Info, $"{LOG_PREFIX} {index.Count} workstations loaded");
+        Logging.Log(LogLevel.Info, $"{LOG_PREFIX} {index.Count} workstations and {templates.Count} templates loaded");
         service = workstations;
         table = listTable;
         reportScope = new WorkstationReportScope(index, config);
         return true;
+    }
+
+    /// <summary>
+    /// FEATURE-2026-007: a workstation using a template that does not exist, or whose codes are not the ones of its template, can only come
+    /// from a change of ILP by hand (05 § Logging). It is only logged, nothing is repaired: saving such a workstation asks for a valid template.
+    /// </summary>
+    private static void WarnAboutBrokenLinks(IEnumerable<WorkstationRecord> workstations, WorkstationTemplateIndex templates)
+    {
+        foreach (var workstation in workstations)
+        {
+            if (workstation.TemplateId is not Guid templateId)
+            {
+                continue;
+            }
+
+            if (!templates.TryGet(templateId, out var template))
+            {
+                Logging.Log(LogLevel.Warning, $"{LOG_PREFIX}[{nameof(WarnAboutBrokenLinks)}] Workstation {workstation.Code} ({workstation.Id}) uses template {templateId}, which does not exist");
+            }
+            else if (!workstation.ErrorCodeIds.ToHashSet().SetEquals(template.ErrorCodeIds))
+            {
+                Logging.Log(LogLevel.Warning, $"{LOG_PREFIX}[{nameof(WarnAboutBrokenLinks)}] Workstation {workstation.Code} ({workstation.Id}) does not have the error codes of its template {template.Name} ({templateId})");
+            }
+        }
     }
 }

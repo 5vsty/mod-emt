@@ -37,6 +37,18 @@ public sealed class WorkstationRecord
     /// </summary>
     public Guid? LocationId { get; set; }
 
+    /// <summary>
+    /// FEATURE-2026-007: one of <see cref="WorkstationConstants.Types.ALL"/>, set when the workstation is created and never changed after
+    /// (records written before have <see cref="WorkstationConstants.Types.DEFAULT"/>).
+    /// </summary>
+    public string Type { get; init; } = WorkstationConstants.Types.DEFAULT;
+
+    /// <summary>
+    /// FEATURE-2026-007: the template whose error codes the workstation uses; null = chosen by hand. While it is set,
+    /// <see cref="ErrorCodeIds"/> is a copy of the codes of the template, kept equal whenever the template changes (05 ADR-03).
+    /// </summary>
+    public Guid? TemplateId { get; set; }
+
     public Guid CreatedBy { get; init; }
     public string CreatedByName { get; init; } = string.Empty;
     public long CreatedAt { get; init; }
@@ -45,6 +57,13 @@ public sealed class WorkstationRecord
     public long ChangedAt { get; set; }
 
     public long Version { get; set; }
+
+    /// <summary>
+    /// FEATURE-2026-007 (05 ADR-03): the <see cref="Version"/> of the last change a user made to this workstation (create, update, account).
+    /// A change written because the template changed raises <see cref="Version"/> but keeps this one, so a window opened before can still
+    /// save. 0 = not known (records written before), then it is <see cref="Version"/>; use <see cref="GetEditVersion"/>.
+    /// </summary>
+    public long EditVersion { get; set; }
 
     /// <summary>What happened to the workstation, oldest first (at most <see cref="WorkstationConstants.History.MAX_ENTRIES"/>).</summary>
     public List<WorkstationHistoryEntry> History { get; set; } = [];
@@ -67,6 +86,8 @@ public sealed class WorkstationRecord
         ErrorCodeIds = [.. ErrorCodeIds],
         CurrentUserId = CurrentUserId,
         LocationId = LocationId,
+        Type = Type,
+        TemplateId = TemplateId,
         CreatedBy = CreatedBy,
         CreatedByName = CreatedByName,
         CreatedAt = CreatedAt,
@@ -74,17 +95,25 @@ public sealed class WorkstationRecord
         ChangedByName = ChangedByName,
         ChangedAt = ChangedAt,
         Version = Version,
+        EditVersion = EditVersion,
         History = [.. History],
         CreateRequestId = CreateRequestId,
         LastRequestId = LastRequestId,
     };
+
+    /// <summary><see cref="EditVersion"/>, or <see cref="Version"/> for a record that does not know it.</summary>
+    public long GetEditVersion() => EditVersion > 0 ? EditVersion : Version;
 
     /// <summary>WorkstationSummary (07 §3.2): snapshot, push, marker.</summary>
     /// <param name="resolveLocationName">
     /// The current name of a location of GroupManager, null when unknown (FEATURE-2026-005). Without it, or for an id GroupManager does not
     /// know (any more), LocationName is ''; LocationId is always the stored id.
     /// </param>
-    public JObject ToSummaryJson(WorkstationConfig config, Func<Guid, string?>? resolveLocationName = null) => new()
+    /// <param name="resolveTemplateName">
+    /// FEATURE-2026-007: the current name of a template, null when unknown. Without it, or for a template that does not exist (any more),
+    /// TemplateName is ''; TemplateId is always the stored id.
+    /// </param>
+    public JObject ToSummaryJson(WorkstationConfig config, Func<Guid, string?>? resolveLocationName = null, Func<Guid, string?>? resolveTemplateName = null) => new()
     {
         ["Id"] = Id.ToString(),
         [WorkstationConstants.Fields.CODE] = Code,
@@ -96,6 +125,10 @@ public sealed class WorkstationRecord
         [WorkstationConstants.Fields.ERROR_CODE_IDS] = new JArray(ErrorCodeIds.Select(id => id.ToString())),
         [WorkstationConstants.Fields.LOCATION_ID] = LocationId is Guid locationId ? new JValue(locationId.ToString()) : JValue.CreateNull(),
         [WorkstationConstants.Fields.LOCATION_NAME] = LocationId is Guid location ? resolveLocationName?.Invoke(location) ?? string.Empty : string.Empty,
+        // FEATURE-2026-007 (07 §1)
+        [WorkstationConstants.Fields.TYPE] = Type,
+        [WorkstationConstants.Fields.TEMPLATE_ID] = TemplateId is Guid templateId ? new JValue(templateId.ToString()) : JValue.CreateNull(),
+        [WorkstationConstants.Fields.TEMPLATE_NAME] = TemplateId is Guid template ? resolveTemplateName?.Invoke(template) ?? string.Empty : string.Empty,
         ["Version"] = Version,
     };
 
@@ -105,12 +138,13 @@ public sealed class WorkstationRecord
     /// records written while UserManager could not tell the name show the right name; the stored name is only the fallback.
     /// </param>
     /// <param name="resolveLocationName">As in <see cref="ToSummaryJson"/>.</param>
-    public JObject ToDetailJson(WorkstationConfig config, Func<Guid, string?>? resolveName = null, Func<Guid, string?>? resolveLocationName = null)
+    /// <param name="resolveTemplateName">As in <see cref="ToSummaryJson"/>.</param>
+    public JObject ToDetailJson(WorkstationConfig config, Func<Guid, string?>? resolveName = null, Func<Guid, string?>? resolveLocationName = null, Func<Guid, string?>? resolveTemplateName = null)
     {
         string NameOf(Guid userId, string storedName) =>
             resolveName?.Invoke(userId) is { Length: > 0 } name ? name : IsIdText(storedName, userId) ? string.Empty : storedName;
 
-        var json = ToSummaryJson(config, resolveLocationName);
+        var json = ToSummaryJson(config, resolveLocationName, resolveTemplateName);
         json[WorkstationConstants.Fields.DESCRIPTION] = Description;
         json[WorkstationConstants.Fields.ERROR_CODE_IDS] = new JArray(ErrorCodeIds.Select(id => id.ToString()));
         json[WorkstationConstants.Fields.CURRENT_USER_ID] = CurrentUserId is Guid currentUser ? new JValue(currentUser.ToString()) : JValue.CreateNull();

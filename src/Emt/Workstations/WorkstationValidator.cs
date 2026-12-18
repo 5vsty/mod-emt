@@ -32,6 +32,20 @@ public sealed record WorkstationInput
     /// </summary>
     public bool LocationSent { get; init; }
     public Guid? LocationId { get; init; }
+
+    /// <summary>
+    /// FEATURE-2026-007: Type was sent. On create a missing Type is <see cref="WorkstationConstants.Types.DEFAULT"/> (frontends before the
+    /// type), a Type sent as null or '' is rejected. On update a Type that is sent has to be the type of the workstation.
+    /// </summary>
+    public bool TypeSent { get; init; }
+    public string? Type { get; init; }
+
+    /// <summary>
+    /// FEATURE-2026-007: TemplateId was sent; then <see cref="TemplateId"/> null (or "") means "no template". Not sent on an update = the
+    /// workstation keeps its template. The template is checked by the service.
+    /// </summary>
+    public bool TemplateSent { get; init; }
+    public Guid? TemplateId { get; init; }
 }
 
 /// <summary>
@@ -68,6 +82,34 @@ public static class WorkstationValidator
         AddIfTooLong(errors, input.Description, Limits.DESCRIPTION_MAX_LENGTH, Fields.DESCRIPTION, Keys.DESCRIPTION_TOO_LONG);
 
         return errors;
+    }
+
+    /// <summary>
+    /// FEATURE-2026-007 (07 §3 #1, #2): the type of a new workstation. Not sent = <see cref="WorkstationConstants.Types.DEFAULT"/>; sent as
+    /// null, '' or blanks = <see cref="Keys.TYPE_REQUIRED"/>; not one of <see cref="WorkstationConstants.Types.ALL"/> = <see cref="Keys.TYPE_INVALID"/>.
+    /// </summary>
+    /// <param name="type">The type the new workstation gets; only meaningful when no error was returned.</param>
+    /// <returns>The error, or null when the type is fine.</returns>
+    public static ValidationError? ValidateCreateType(WorkstationInput input, out string type)
+    {
+        type = WorkstationConstants.Types.DEFAULT;
+        if (!input.TypeSent)
+        {
+            return null;
+        }
+
+        if (string.IsNullOrWhiteSpace(input.Type))
+        {
+            return new ValidationError(Fields.TYPE, Keys.TYPE_REQUIRED);
+        }
+
+        if (!WorkstationConstants.Types.IsKnown(input.Type))
+        {
+            return new ValidationError(Fields.TYPE, Keys.TYPE_INVALID);
+        }
+
+        type = input.Type;
+        return null;
     }
 
     /// <summary>X, Y finite; Z whole in [-10000, 10000]; Hall 1–100; Floor in [0, 999]; FloorRange 1–30 characters.</summary>

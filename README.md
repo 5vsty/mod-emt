@@ -95,12 +95,13 @@ FEATURE-2026-002 adds a register of workstations with a point on the hall drawin
 | Switch | ModuleConfig block `Workstation.Enabled`, **default `false`** (nothing registered, nothing written to ILP). EMT `Active: false` disables it too |
 | Config | `Workstation.HallLabels` (`{ "Halle102": "Hall 2" }`), `FloorLabels` (`{ "Halle102": { "1": "OG" } }`) |
 | Permissions | own scope `c49b8c1b-b9c9-450a-83a6-267bab01fde2` in `Config/Modules/Emt/permissions.json`: `Read-Workstations`, `Create-Workstations`, `Edit-Workstations`, `Delete-Workstations` (Create/Edit/Delete also need Read). The three EMT permissions stay in scope `b3c5933c-…` |
-| Messages | id `33d46b35-…` (EMT), handled by an own FES handler: `funcGetWorkstationSnapshot`, `funcGetWorkstation`, `funcCreateWorkstation`, `funcUpdateWorkstation`, `funcDeleteWorkstation`; push `funcWorkstationChanged` only to websockets that asked for the snapshot and still have Read |
+| Messages | id `33d46b35-…` (EMT), handled by an own FES handler: `funcGetWorkstationSnapshot`, `funcGetWorkstation`, `funcCreateWorkstation`, `funcUpdateWorkstation`, `funcDeleteWorkstation`; templates (FEATURE-2026-007): `funcGetWorkstationTemplates`, `funcCreateWorkstationTemplate`, `funcUpdateWorkstationTemplate`, `funcDeleteWorkstationTemplate`; push `funcWorkstationChanged` only to websockets that asked for the snapshot and still have Read |
 | Table | AMF model `8a008fdb-f5ab-4089-8157-a9a274413a14` (no CSV), served only to users with Read |
 
 | ILP path | Owner | Content |
 |---|---|---|
-| `Emt/Workstations/<Id>` | EMT | one dictionary per workstation; `Position` `{X, Y, Z, Hall, Floor, FloorRange}` is absent when not placed |
+| `Emt/Workstations/<Id>` | EMT | one dictionary per workstation; `Position` `{X, Y, Z, Hall, Floor, FloorRange}` is absent when not placed; `Type` (missing or `""` = `EMT`), `TemplateId` (`""` = none), `EditVersion` (missing = `Version`) |
+| `Emt/WorkstationTemplates/<Id>` | EMT | one dictionary per error-code template: `Id`, `Name`, `NameKey`, `ErrorCodeIds` (`"id,id"`), `CreatedBy`, `CreatedByName`, `CreatedAt`, `ChangedBy`, `ChangedByName`, `ChangedAt`, `Version`, `CreateRequestId`; the root is created at the start |
 
 The position is chosen in the "Workstation" view mode of the Visualization and saved with `funcCreateWorkstation` / `funcUpdateWorkstation` (`Position` null removes it); the backend only checks types and ranges. The workstations never read the
 facility structure (`Config/structure.json`, `Config/project.json`, IlpParser). The seed files in `src/Emt/ModuleConfig/DefaultConfigJson/`
@@ -119,6 +120,34 @@ contain the block (enabled, as a sample for a site) and the scope with the four 
 - **Fail closed**: with `Workstation.Enabled: true` but workstations that could not be started (ILP not readable), the report form and the
   report answer `Unavailable` for **every** user until EMT is restarted with working workstations (a warning is logged at the start). The
   error list and handling errors are not affected.
+
+### Workstation types and error-code templates (FEATURE-2026-007)
+
+- **Type**: every workstation has a `Type` from a fixed list in code (`WorkstationConstants.Types`): `EMT`, `Instructions`, `DeviceManager`,
+  `Notifications`. `funcCreateWorkstation` without `Type` creates an `EMT` workstation; `null`/`""` is rejected with `WORKSTATION_TYPE_REQUIRED`,
+  an unknown value with `WORKSTATION_TYPE_INVALID`. The type cannot be changed (`WORKSTATION_TYPE_IMMUTABLE`); workstations saved before
+  this feature have no key and are `EMT`. Only `EMT` workstations may have error codes, a template or an account
+  (`WORKSTATION_ERROR_CODES_NOT_ALLOWED`, `WORKSTATION_TEMPLATE_NOT_ALLOWED`, `WORKSTATION_ACCOUNT_NOT_ALLOWED`, the last one also in
+  `funcAssignWorkstationAccount`). The type is not an access boundary: no new permission.
+- **Templates**: named sets of 1–8 error codes. `funcGetWorkstationTemplates` needs Read, `funcCreateWorkstationTemplate` Read + (Create or
+  Edit) and is idempotent by its token (`Duplicate: true`), `funcUpdateWorkstationTemplate` / `funcDeleteWorkstationTemplate` need Read + Edit.
+  The name is trimmed, 1–100 characters and unique ignoring case. New codes of a template must exist and be active; codes already in it stay
+  even when they are locked or deleted. Templates have no `ExpectedVersion`: the last save wins.
+- **Link**: an `EMT` workstation with a `TemplateId` gets the codes of the template, copied into its own `ErrorCodeIds` in template order, so
+  the report page keeps reading only the workstation. Sending other `ErrorCodeIds` is rejected with `WORKSTATION_ERROR_CODES_FROM_TEMPLATE`,
+  a template that does not exist (also one deleted while the form was open) with `WORKSTATION_TEMPLATE_NOT_FOUND`. In `funcUpdateWorkstation`
+  a missing `TemplateId` keeps the link and `null`/`""` removes it (the codes stay). Summary and detail carry `Type`, `TemplateId`, `TemplateName`.
+- **Propagation**: changing the codes of a template writes the template and every linked workstation whose codes differ, deleting a template
+  writes the delete and removes the link from every linked workstation (codes stay), each in **one** ChangeRequest. If ILP rejects it nothing
+  is changed and the request answers `Unavailable`. Every written workstation gets a history entry (`ErrorCodes` + `TemplateSource`, or
+  `Template` T → "" on delete, user = the template editor) and a `funcWorkstationChanged` push; `AffectedWorkstationIds` lists them. Sending
+  the same codes again writes nothing. A rename writes only the template; linked workstations are pushed with the new `TemplateName`
+  without being written.
+- **EditVersion**: propagation raises `Version` but keeps `EditVersion`. `funcUpdateWorkstation` answers `Conflict` only when
+  `ExpectedVersion < EditVersion` or `ExpectedVersion > Version`, so a form opened before a template change can still be saved. Create,
+  update and account assignment set `EditVersion` to the new `Version`.
+- **Start**: links to a template that is missing on ILP are only logged as warnings; such a workstation keeps its codes and must be saved
+  without the template (or with another one).
 
 ## Known limitations
 

@@ -87,6 +87,28 @@ public class WorkstationIndex
         }
     }
 
+    /// <summary>FEATURE-2026-007: the workstations using the template, ordered by code.</summary>
+    public List<WorkstationRecord> GetLinkedTo(Guid templateId)
+    {
+        lock (Lock)
+        {
+            return ById.Values
+                .Where(record => record.TemplateId == templateId)
+                .OrderBy(record => record.CodeKey, StringComparer.Ordinal)
+                .Select(record => record.Clone())
+                .ToList();
+        }
+    }
+
+    /// <summary>FEATURE-2026-007: the number of workstations using the template.</summary>
+    public int CountLinkedTo(Guid templateId)
+    {
+        lock (Lock)
+        {
+            return ById.Values.Count(record => record.TemplateId == templateId);
+        }
+    }
+
     /// <summary>
     /// The error codes of the active workstations the user is the current user of (FEATURE-2026-003, BR-05); several workstations (data
     /// written before BR-02) give the union (EX-07). null = the user is at no active workstation.
