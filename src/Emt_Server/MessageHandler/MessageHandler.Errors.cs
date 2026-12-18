@@ -104,6 +104,23 @@ internal partial class MessageHandler
         Send(ctx, reply);
     }
 
+    /// <summary>funcAcknowledgeAllErrors (FEATURE-2026-008, 1.3): closes the active errors of the user without a ticket; the reply counts the closed ones and those kept because of a ticket.</summary>
+    private void HandleAcknowledgeAllErrors(in WsMessageContext<EmtSession, EmtWebsocket> ctx, JObject message, JToken token)
+    {
+        const string response = Constants.Frontend.Responses.ACKNOWLEDGE_ALL_ERRORS;
+        var result = Errors.AcknowledgeAll(ctx.session.UserGuid);
+        if (!result.Successful)
+        {
+            Send(ctx, CreateFailure(response, token, message, result));
+            return;
+        }
+
+        var reply = CreateResponse(response, token, message, true);
+        reply["Closed"] = result.Value!.Closed;
+        reply["KeptWithTicket"] = result.Value.KeptWithTicket;
+        Send(ctx, reply);
+    }
+
     private void HandleCancelError(in WsMessageContext<EmtSession, EmtWebsocket> ctx, JObject message, JToken token)
     {
         if (!TryGetErrorId(message, token, out var errorId))
@@ -161,6 +178,8 @@ internal partial class MessageHandler
         reply["Events"] = new JArray(result.Value.Error.Events.Select(e => e.ToJson()));
         reply["AllowedActions"] = new JArray(result.Value.AllowedActions.Select(action => action.ToWire()));
         reply["CodeDescription"] = result.Value.CodeDescription;
+        // FEATURE-2026-007 feedback 2026-12-16: what the handling side wrote into the field "Description" of the ticket, for the reporter
+        reply["TicketDescription"] = result.Value.TicketDescription;
 
         // all errors stay on ILP, there is no archive (Gate 2 condition D-11); the field is part of the contract
         reply["Archived"] = false;

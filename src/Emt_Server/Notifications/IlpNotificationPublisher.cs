@@ -26,9 +26,14 @@ public class IlpNotificationPublisher : INotificationPublisher
     private const string INSTRUCTIONS_KEY = "EMT_NOTIFICATION_INSTRUCTIONS";
     private const string OPEN_KEY = "OPEN";
     private const string OPEN_LABEL = "EMT_NOTIFICATION_OPEN";
+    internal const string CREATE_TICKET_KEY = "CREATE_TICKET";
+    private const string CREATE_TICKET_LABEL = "EMT_NOTIFICATION_CREATE_TICKET";
     private const string SEVERITY_INFO = "INFO";
     private const string SEVERITY_WARNING = "WARN";
     private const string SEVERITY_ERROR = "ERR";
+
+    /// <summary>The type of the new errors of the severity "Critical", which no longer exists (FEATURE-2026-008, 1.9; new errors of that severity are errors).</summary>
+    internal const string LEGACY_CRITICAL_TYPE = $"{TYPE_PREFIX}{NotificationKinds.NEW_ERROR}_CRITICAL";
 
     private static readonly string[] LegacyKinds = ["ASSIGNED", "ASSIGNEE_CHANGED", "STATUS_CHANGED", "NOTE_ADDED", "SEVERITY_CHANGED"];
     private static readonly string[] CustomFieldNames = ["ErrorNumber", "ErrorCode", "CodeTitle", "CodeTitle_de", "CodeTitle_en", "LocationPath", "ActorName", "Detail", "Detail_de", "Detail_en", "Severity"];
@@ -58,6 +63,9 @@ public class IlpNotificationPublisher : INotificationPublisher
 
     /// <summary>Called with the user and the error when a recipient pressed "Open": the page of the user opens the error.</summary>
     public Action<Guid, Guid>? OpenRequested { get; set; }
+
+    /// <summary>Called with the user and the error when a recipient pressed "Create ticket" (FEATURE-2026-008, 1.6): the page of the user opens the ticket draft of the error.</summary>
+    public Action<Guid, Guid>? TicketRequested { get; set; }
 
     /// <summary>
     /// Where the work of a pressed button runs. The ILP client calls the buttons on its own main thread, the one that applies the changes of the
@@ -147,6 +155,9 @@ public class IlpNotificationPublisher : INotificationPublisher
                 identifiers.Add(GetTypeIdentifier(NotificationKinds.NEW_ERROR, severity));
             }
 
+            // the type of the severity "Critical" that FEATURE-2026-008 removed: its notifications are still there and opened
+            identifiers.Add(LEGACY_CRITICAL_TYPE);
+
             // the types of the notifications of earlier versions (assigned, status, note, severity) still have notifications that people open (their buttons work, FEATURE-2026-007 creates no new ones)
             foreach (var kind in LegacyKinds)
             {
@@ -159,7 +170,7 @@ public class IlpNotificationPublisher : INotificationPublisher
                 if (client.NotificationTypeExists(identifier))
                 {
                     RewriteStoredButtonsAndRemember(identifier);
-                    client.TryRegisterButtons(identifier, CreateButtons());
+                    client.TryRegisterButtons(identifier, CreateButtons(identifier));
                     _ = KnownTypes.Add(identifier);
                     registered++;
                 }
@@ -256,7 +267,7 @@ public class IlpNotificationPublisher : INotificationPublisher
                 return true;
             }
 
-            var buttons = CreateButtons();
+            var buttons = CreateButtons(identifier);
 
             if (!exists)
             {
@@ -279,7 +290,16 @@ public class IlpNotificationPublisher : INotificationPublisher
         }
     }
 
-    internal List<ActionButton> CreateButtons() => [new(OPEN_KEY, OPEN_LABEL, HandleOpen)];
+    /// <summary>
+    /// The buttons of a type: Open for every type; a type of the new errors also "Create ticket" (FEATURE-2026-008, 1.6, the action column of the notification table).
+    /// The Notifications module shows the buttons of the type, so they are the same for every notification of it.
+    /// </summary>
+    internal List<ActionButton> CreateButtons(string identifier) => IsNewErrorType(identifier)
+        ? [new(OPEN_KEY, OPEN_LABEL, HandleOpen), new(CREATE_TICKET_KEY, CREATE_TICKET_LABEL, HandleCreateTicket)]
+        : [new(OPEN_KEY, OPEN_LABEL, HandleOpen)];
+
+    /// <summary>true for the types of the new errors, of every severity (also the one of "Critical", which no longer exists).</summary>
+    internal static bool IsNewErrorType(string identifier) => identifier.StartsWith($"{TYPE_PREFIX}{NotificationKinds.NEW_ERROR}_", StringComparison.Ordinal);
 
     /// <summary>
     /// A notification type that an earlier version created stores the buttons Open and OK; the Notifications module shows what is stored, so the OK button would still be there
@@ -303,7 +323,7 @@ public class IlpNotificationPublisher : INotificationPublisher
             return false;
         }
 
-        var wanted = CreateButtons();
+        var wanted = CreateButtons(identifier);
         var storedButtons = new List<Button>();
         foreach (var state in stored)
         {
@@ -336,7 +356,7 @@ public class IlpNotificationPublisher : INotificationPublisher
             return false;
         }
 
-        Logging.Log(LogLevel.Info, $"{LOG_PREFIX} The stored buttons of notification type {identifier} were rewritten to Open only");
+        Logging.Log(LogLevel.Info, $"{LOG_PREFIX} The stored buttons of notification type {identifier} were rewritten to {string.Join(", ", wanted.Select(button => button.Key))}");
         return true;
     }
 
@@ -397,7 +417,7 @@ public class IlpNotificationPublisher : INotificationPublisher
                 if (checks >= MAX_BUTTON_CHECKS)
                 {
                     _ = ButtonsToCheck.Remove(identifier);
-                    Logging.Log(LogLevel.Error, $"{LOG_PREFIX} The stored buttons of notification type {identifier} are still not Open only after {checks} checks, given up");
+                    Logging.Log(LogLevel.Error, $"{LOG_PREFIX} The stored buttons of notification type {identifier} are still not the wanted ones after {checks} checks, given up");
                     continue;
                 }
 
@@ -427,6 +447,31 @@ public class IlpNotificationPublisher : INotificationPublisher
             catch (Exception exception)
             {
                 Logging.Log(LogLevel.Error, exception, $"{LOG_PREFIX} Opening the error of notification {notification.Id} failed");
+            }
+        });
+    }
+
+    /// <summary>
+    /// "Create ticket" (FEATURE-2026-008, 1.6) asks the page of the recipient to open the ticket draft of the error; the page asks for the detail of the error first, so whether
+    /// the user may create a ticket (and whether the error still needs one) is decided there as for the button of the detail. Nobody can use the notification of somebody else.
+    /// </summary>
+    public void HandleCreateTicket(Guid userId, Notification notification)
+    {
+        if (notification.RecipientUserId != userId)
+        {
+            Logging.Log(LogLevel.Warning, $"{LOG_PREFIX} User {userId} pressed Create ticket on a notification of another user, ignored");
+            return;
+        }
+
+        Background(() =>
+        {
+            try
+            {
+                TicketRequested?.Invoke(userId, notification.ReferencedId);
+            }
+            catch (Exception exception)
+            {
+                Logging.Log(LogLevel.Error, exception, $"{LOG_PREFIX} Creating the ticket of notification {notification.Id} failed");
             }
         });
     }

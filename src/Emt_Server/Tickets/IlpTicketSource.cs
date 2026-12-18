@@ -74,7 +74,15 @@ public sealed class IlpTicketSource : ITicketSource
         Guid? assignee = Guid.TryParse(assigneeText, out var assigneeGuid) && assigneeGuid != Guid.Empty ? assigneeGuid : null;
         var archived = ticket.TryGetBool(ARCHIVED, out var archivedValue) && archivedValue;
 
-        reference = new TicketReference(errorId, new TicketSnapshot(ticketGuid, number, status, assignee, archived));
+        reference = new TicketReference(errorId, new TicketSnapshot(ticketGuid, number, status, assignee, archived), ReadDescription(ticket));
         return true;
     }
+
+    /// <summary>The text of the standard field "Description" of the ticket (Values/&lt;field id&gt;); empty when the ticket has none.</summary>
+    private static string ReadDescription(DictionaryState<StringState, IBaseState> ticket) =>
+        ticket.TryGetValue(new StringState(Constants.Ilp.TicketFields.VALUES), out var valuesState)
+        && valuesState is DictionaryState<StringState, IBaseState> values
+        && values.TryGetString(Constants.Ilp.TicketFields.DESCRIPTION_FIELD_ID, out var description, logErrors: false)
+            ? description?.Trim() ?? string.Empty
+            : string.Empty;
 }

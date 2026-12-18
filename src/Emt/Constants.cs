@@ -53,6 +53,16 @@ public static class Constants
             /// <summary>The tickets of the ticketing module (HORIZON ticketing, one dictionary state per ticket); EMT only reads them.</summary>
             public const string TICKETS = "MOD/Ticketing/Tickets";
         }
+
+        /// <summary>
+        /// FEATURE-2026-007 feedback 2026-12-16: the standard field "Description" of a ticket (ticketing module, Values/&lt;field id&gt;), the text the handling side
+        /// writes into the ticket. The id is the one of the standard field in the configuration of the ticketing module (ticketingConfig.json, defaultModuleConfig.json).
+        /// </summary>
+        public static class TicketFields
+        {
+            public const string VALUES = "Values";
+            public const string DESCRIPTION_FIELD_ID = "7c1d9e52-3a64-4b0f-8e27-5d9a1c6b4f80";
+        }
     }
 
     public static class Frontend
@@ -67,6 +77,7 @@ public static class Constants
             public const string SUBMIT_ERROR = "funcSubmitError";
             public const string GET_MY_ERRORS = "funcGetMyErrors";
             public const string DISMISS_MY_ERRORS = "funcDismissMyErrors";
+            public const string ACKNOWLEDGE_ALL_ERRORS = "funcAcknowledgeAllErrors";
             public const string CANCEL_ERROR = "funcCancelError";
             public const string RESOLVE_ERROR = "funcResolveError";
             public const string GET_ERROR_DETAIL = "funcGetErrorDetail";
@@ -83,6 +94,7 @@ public static class Constants
             public const string SUBMIT_ERROR = "funcResponseSubmitError";
             public const string GET_MY_ERRORS = "funcResponseGetMyErrors";
             public const string DISMISS_MY_ERRORS = "funcResponseDismissMyErrors";
+            public const string ACKNOWLEDGE_ALL_ERRORS = "funcResponseAcknowledgeAllErrors";
             public const string CHANGE_ERROR = "funcResponseChangeError";
             public const string GET_ERROR_DETAIL = "funcResponseGetErrorDetail";
             public const string GET_ERROR_CODES = "funcResponseGetErrorCodes";
@@ -98,6 +110,8 @@ public static class Constants
             public const string ERROR_CODES_CHANGED = "funcErrorCodesChanged";
             /// <summary>Asks the page of one user to open the detail of an error (the "Open" button of a notification).</summary>
             public const string OPEN_ERROR = "funcOpenError";
+            /// <summary>Asks the page of one user to open the ticket draft of an error (the "Create ticket" button of a notification, FEATURE-2026-008 1.6).</summary>
+            public const string CREATE_TICKET = "funcCreateTicket";
         }
     }
 

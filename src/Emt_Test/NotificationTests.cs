@@ -155,6 +155,22 @@ public class NotificationTests
     }
 
     [TestMethod]
+    public void UT_NTF_30_Acknowledge_all_moves_the_notifications_of_the_closed_errors_and_tells_nobody()
+    {
+        var env = new TestEnvironment();
+        var publisher = new FakeNotificationPublisher();
+        _ = Attach(env, publisher);
+        var created = env.Submit(TestEnvironment.Anna);
+        var earlier = Ids(Reload(env, created.Id));
+
+        var result = env.Errors.AcknowledgeAll(TestEnvironment.Anna);
+        Assert.IsTrue(result.Successful, result.Reason);
+
+        CollectionAssert.AreEquivalent(earlier, publisher.Archived.ToArray(), "the notifications are in the history, as after a cancel");
+        Assert.AreEqual(earlier.Length, publisher.Published.Count, "no notification of the closing");
+    }
+
+    [TestMethod]
     public void UT_NTF_07_Every_way_to_end_an_error_moves_its_notifications_resolve_by_a_manager_and_ticket_done_or_gone()
     {
         var env = new TestEnvironment();
@@ -264,7 +280,8 @@ public class NotificationTests
     [TestMethod]
     public void UT_NTF_15_A_new_error_has_a_type_for_each_severity()
     {
-        Assert.AreEqual("EMT_NOTIF_NEW_ERROR_CRITICAL", IlpNotificationPublisher.GetTypeIdentifier(NotificationKinds.NEW_ERROR, Severity.Critical));
+        Assert.AreEqual("EMT_NOTIF_NEW_ERROR_ERROR", IlpNotificationPublisher.GetTypeIdentifier(NotificationKinds.NEW_ERROR, Severity.Error));
+        Assert.AreEqual("EMT_NOTIF_NEW_ERROR_CRITICAL", IlpNotificationPublisher.LEGACY_CRITICAL_TYPE, "the type of the removed severity Critical (FEATURE-2026-008), still registered at the start");
         Assert.AreEqual("EMT_NOTIF_NEW_ERROR_INFO", IlpNotificationPublisher.GetTypeIdentifier(NotificationKinds.NEW_ERROR, Severity.Info));
     }
 
@@ -346,10 +363,10 @@ public class NotificationTests
     }
 
     [TestMethod]
-    public void UT_NTF_23_A_type_that_stores_the_open_button_only_is_not_written_again()
+    public void UT_NTF_23_A_type_that_stores_its_buttons_is_not_written_again()
     {
         const string identifier = "EMT_NOTIF_NEW_ERROR_ERR";
-        var ilp = IlpWithType(identifier, ("OPEN", "EMT_NOTIFICATION_OPEN"));
+        var ilp = IlpWithType(identifier, NewErrorButtons);
         var publisher = new IlpNotificationPublisher(ilp, "Emt", Guid.NewGuid());
 
         Assert.IsTrue(publisher.TryRewriteStoredButtons(identifier));
@@ -371,6 +388,9 @@ public class NotificationTests
 
     private static readonly (string Key, string Label)[] OpenAndOk = [("OPEN", "EMT_NOTIFICATION_OPEN"), ("OK", "EMT_NOTIFICATION_OK")];
     private static readonly (string Key, string Label)[] OpenOnly = [("OPEN", "EMT_NOTIFICATION_OPEN")];
+
+    /// <summary>The buttons of a type of the new errors since FEATURE-2026-008 (1.6).</summary>
+    private static readonly (string Key, string Label)[] NewErrorButtons = [("OPEN", "EMT_NOTIFICATION_OPEN"), ("CREATE_TICKET", "EMT_NOTIFICATION_CREATE_TICKET")];
 
     private static FSDEV.ILP.Intralogistikplattform.SystemState.States.CollectionStates.DictionaryState<FSDEV.ILP.Intralogistikplattform.SystemState.States.PrimitiveStates.StringState, FSDEV.ILP.Intralogistikplattform.SystemState.States.IBaseState> TypesWith(params (string Identifier, (string Key, string Label)[] Buttons)[] types)
     {
@@ -428,13 +448,13 @@ public class NotificationTests
         Assert.AreEqual(2, ilp.Sent.Count);
         Assert.IsTrue(publisher.HasButtonsToCheck);
 
-        // ILP stores the Open button only now: the check is done and writes nothing
-        ilp.Put(TypesWith((error, OpenOnly)));
+        // ILP stores the wanted buttons now: the check is done and writes nothing
+        ilp.Put(TypesWith((error, NewErrorButtons)));
         publisher.CheckStoredButtons();
         Assert.AreEqual(2, ilp.Sent.Count);
         Assert.IsFalse(publisher.HasButtonsToCheck);
 
-        // a type that already stores Open only is not remembered at all
+        // a type that already stores its buttons is not remembered at all
         publisher.RewriteStoredButtonsAndRemember(error);
         Assert.IsFalse(publisher.HasButtonsToCheck);
         Assert.AreEqual(2, ilp.Sent.Count);
@@ -519,14 +539,70 @@ public class NotificationTests
     }
 
     [TestMethod]
-    public void UT_NTF_19_The_notification_has_the_open_button_only()
+    public void UT_NTF_19_A_new_error_has_open_and_create_ticket_the_other_types_open_only()
     {
         var publisher = new IlpNotificationPublisher(new FakeIlp(), "Emt", Guid.NewGuid());
 
-        var buttons = publisher.CreateButtons();
+        CollectionAssert.AreEqual(new[] { "OPEN", "CREATE_TICKET" }, publisher.CreateButtons("EMT_NOTIF_NEW_ERROR_ERROR").Select(button => button.Key).ToArray(), "FEATURE-2026-008 1.6; no OK button (FEATURE-2026-007)");
+        CollectionAssert.AreEqual(new[] { "OPEN", "CREATE_TICKET" }, publisher.CreateButtons(IlpNotificationPublisher.LEGACY_CRITICAL_TYPE).Select(button => button.Key).ToArray(), "the type of Critical too");
+        CollectionAssert.AreEqual(new[] { "OPEN" }, publisher.CreateButtons("EMT_NOTIF_ASSIGNED").Select(button => button.Key).ToArray(), "the types of earlier versions keep Open only");
+    }
 
-        Assert.AreEqual(1, buttons.Count, "FEATURE-2026-007: no OK button, a notification is not hidden by reading it");
-        Assert.IsTrue(buttons[0].GetType().GetProperties().Any(property => Equals(property.GetValue(buttons[0]), "OPEN")), "the one button is Open");
+    [TestMethod]
+    public void UT_NTF_31_A_stored_type_of_the_new_errors_gets_create_ticket_and_a_type_of_an_earlier_version_is_not_written()
+    {
+        const string error = "EMT_NOTIF_NEW_ERROR_ERROR";
+        const string assigned = "EMT_NOTIF_ASSIGNED";
+        var ilp = new FakeIlp();
+        ilp.Put(TypesWith((error, OpenOnly), (assigned, OpenOnly)));
+        var publisher = new IlpNotificationPublisher(ilp, "Emt", Guid.NewGuid());
+
+        Assert.IsTrue(publisher.TryRewriteStoredButtons(assigned, out var assignedWritten));
+        Assert.IsFalse(assignedWritten, "Open only is right for that type");
+        Assert.AreEqual(0, ilp.Sent.Count);
+
+        Assert.IsTrue(publisher.TryRewriteStoredButtons(error, out var errorWritten));
+        Assert.IsTrue(errorWritten);
+        Assert.AreEqual(1, ilp.Sent.Count);
+        var keys = ChangedKeys(ilp);
+        Assert.IsTrue(keys.Any(key => key.EndsWith($"{error}/Buttons/1/Key", StringComparison.Ordinal)), "Create ticket is added: " + string.Join(", ", keys));
+        Assert.IsFalse(keys.Any(key => key.Contains(assigned, StringComparison.Ordinal)));
+    }
+
+    [TestMethod]
+    public void UT_NTF_32_Create_ticket_asks_the_page_of_the_recipient_to_open_the_ticket_draft_and_nobody_else()
+    {
+        var errorId = Guid.NewGuid();
+        var notification = FSDEV.MOD.Notifications.Notifications.Notification.CreateNewNotification("EMT_NOTIF_NEW_ERROR_ERROR", errorId, Guid.NewGuid(), TestEnvironment.Gil, "Emt", new Dictionary<string, object>());
+        var asked = new List<(Guid UserId, Guid ErrorId)>();
+        var opened = new List<(Guid UserId, Guid ErrorId)>();
+        var jobs = new List<Action>();
+        var publisher = new IlpNotificationPublisher(new FakeIlp(), "Emt", Guid.NewGuid()) { TicketRequested = (user, error) => asked.Add((user, error)), OpenRequested = (user, error) => opened.Add((user, error)), Background = jobs.Add };
+
+        publisher.HandleCreateTicket(TestEnvironment.Ben, notification);
+        Assert.AreEqual(0, jobs.Count, "a notification of somebody else is not even handed to the background");
+
+        publisher.HandleCreateTicket(TestEnvironment.Gil, notification);
+        Assert.AreEqual(0, asked.Count, "nothing on the main thread of the ILP client");
+        Assert.AreEqual(1, jobs.Count);
+
+        jobs[0]();
+        CollectionAssert.AreEqual(new[] { (TestEnvironment.Gil, errorId) }, asked);
+        Assert.AreEqual(0, opened.Count, "Create ticket is not Open");
+    }
+
+    [TestMethod]
+    public void UT_NTF_33_The_push_to_create_a_ticket_goes_to_the_one_user_only()
+    {
+        var env = new TestEnvironment();
+        var errorId = Guid.NewGuid();
+
+        env.Push.SendCreateTicket(TestEnvironment.Gil, errorId);
+
+        var sent = env.Sender.Sent.Single();
+        CollectionAssert.AreEqual(new[] { TestEnvironment.Gil }, sent.Users.ToArray());
+        Assert.AreEqual(errorId.ToString(), sent.Message[0].Value<string>(Constants.Frontend.Push.CREATE_TICKET));
+        Assert.AreEqual(errorId.ToString(), sent.Message[0].Value<string>("ErrorId"));
     }
 
     [TestMethod]

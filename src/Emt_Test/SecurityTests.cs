@@ -32,6 +32,7 @@ public class SecurityTests
         [Constants.Frontend.Requests.SUBMIT_ERROR] = Request(Constants.Frontend.Requests.SUBMIT_ERROR, ("ClientRequestId", Guid.NewGuid().ToString()), ("LocationId", TestEnvironment.Hall1), ("ErrorCodeId", codeId.ToString())),
         [Constants.Frontend.Requests.GET_MY_ERRORS] = Request(Constants.Frontend.Requests.GET_MY_ERRORS),
         [Constants.Frontend.Requests.DISMISS_MY_ERRORS] = Request(Constants.Frontend.Requests.DISMISS_MY_ERRORS),
+        [Constants.Frontend.Requests.ACKNOWLEDGE_ALL_ERRORS] = Request(Constants.Frontend.Requests.ACKNOWLEDGE_ALL_ERRORS),
         [Constants.Frontend.Requests.CANCEL_ERROR] = Request(Constants.Frontend.Requests.CANCEL_ERROR, ("ErrorId", errorId.ToString()), ("ExpectedVersion", 1), ("Text", "x")),
         [Constants.Frontend.Requests.GET_ERROR_DETAIL] = Request(Constants.Frontend.Requests.GET_ERROR_DETAIL, ("ErrorId", errorId.ToString())),
         [Constants.Frontend.Requests.RESOLVE_ERROR] = Request(Constants.Frontend.Requests.RESOLVE_ERROR, ("ErrorId", errorId.ToString()), ("ExpectedVersion", 1), ("Text", "x")),
@@ -96,7 +97,7 @@ public class SecurityTests
         var handler = CreateHandler(env);
         var requests = ValidRequests(error.Id, env.GenCode);
 
-        var report = new[] { Constants.Frontend.Requests.GET_REPORT_FORM_DATA, Constants.Frontend.Requests.SUBMIT_ERROR, Constants.Frontend.Requests.GET_MY_ERRORS, Constants.Frontend.Requests.DISMISS_MY_ERRORS };
+        var report = new[] { Constants.Frontend.Requests.GET_REPORT_FORM_DATA, Constants.Frontend.Requests.SUBMIT_ERROR, Constants.Frontend.Requests.GET_MY_ERRORS, Constants.Frontend.Requests.DISMISS_MY_ERRORS, Constants.Frontend.Requests.ACKNOWLEDGE_ALL_ERRORS };
         // cancelling a report: the reporter (an error manager has no use for it, it is answered NotReporter)
         var reportOrManage = new[] { Constants.Frontend.Requests.CANCEL_ERROR };
         var manage = new[] { Constants.Frontend.Requests.RESOLVE_ERROR };
