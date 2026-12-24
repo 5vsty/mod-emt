@@ -424,21 +424,38 @@ public class ErrorService : INotificationStateStore
 
     /// <summary>
     /// "Acknowledge all" of the operator page (FEATURE-2026-008, 1.3, OQ-1…OQ-3): everything works again, nothing needs to be fixed. Every active error that the user
-    /// reported and that has no ticket is cancelled, the same way as the reporter cancels one error (history, version, push, the notifications are archived because
+    /// reported at the workstation the user is at now and that has no ticket is cancelled, the same way as the reporter cancels one error (history, version, push, the notifications are archived because
     /// the error ended). An active error with a ticket stays as it is: EMT never closes a ticket, the technician finishes it. Errors of other users are not touched.
+    /// Errors of another workstation are not touched either (FEATURE-2026-009, FR-04), nor are errors without a workstation while the user is at one: nothing proves where
+    /// they were reported. A user at no workstation closes the own errors without a workstation.
     /// When writing one error fails, the others are still done and the result is Unavailable.
     /// </summary>
-    public OperationResult<AcknowledgeAllResult> AcknowledgeAll(Guid userId)
+    /// <param name="expectedWorkstationId">The workstation the user confirmed on the page (Guid.Empty = the page showed none); when it is not the current one nothing is closed (Conflict).
+    /// Null = a client that does not send it: the current workstation is used without the check.</param>
+    public OperationResult<AcknowledgeAllResult> AcknowledgeAll(Guid userId, Guid? expectedWorkstationId = null)
     {
         if (!Permissions.HasPermission(userId, Constants.Permissions.REPORT_ERRORS))
         {
             return OperationResult<AcknowledgeAllResult>.Fail(Reasons.FORBIDDEN);
         }
 
+        // the workstation comes from the assignment of the user, as for a report; what the request says is only compared with it
+        var scope = GetReportScope(userId);
+        if (scope.Kind == ReportScopeKind.Unavailable)
+        {
+            return OperationResult<AcknowledgeAllResult>.Fail(Reasons.UNAVAILABLE);
+        }
+
+        var workstationId = scope.Kind == ReportScopeKind.Assigned ? scope.Workstation?.Id : null;
+        if (expectedWorkstationId is { } expected && expected != (workstationId ?? Guid.Empty))
+        {
+            return OperationResult<AcknowledgeAllResult>.Fail(Reasons.CONFLICT);
+        }
+
         var closed = 0;
         var kept = 0;
         var failed = false;
-        foreach (var candidate in Index.GetAll().Where(e => e.ReporterUserId == userId && ErrorLifecycle.IsActive(e.Status)))
+        foreach (var candidate in Index.GetAll().Where(e => e.ReporterUserId == userId && e.WorkstationId == workstationId && ErrorLifecycle.IsActive(e.Status)))
         {
             if (candidate.TicketGuid is not null)
             {
@@ -449,7 +466,7 @@ public class ErrorService : INotificationStateStore
             // the error is read again under its lock: it may have got a ticket or ended meanwhile
             var result = Change(userId, candidate.Id, null, (error, now) =>
             {
-                if (error.ReporterUserId != userId || !ErrorLifecycle.IsActive(error.Status))
+                if (error.ReporterUserId != userId || error.WorkstationId != workstationId || !ErrorLifecycle.IsActive(error.Status))
                 {
                     return NOTHING_TO_DO;
                 }

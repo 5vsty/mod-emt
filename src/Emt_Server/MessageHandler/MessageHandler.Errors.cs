@@ -104,11 +104,31 @@ internal partial class MessageHandler
         Send(ctx, reply);
     }
 
-    /// <summary>funcAcknowledgeAllErrors (FEATURE-2026-008, 1.3): closes the active errors of the user without a ticket; the reply counts the closed ones and those kept because of a ticket.</summary>
+    /// <summary>funcAcknowledgeAllErrors (FEATURE-2026-008, 1.3): closes the active errors of the user at the current workstation without a ticket; the reply counts the closed ones and those kept because of a ticket.
+    /// WorkstationId is optional (FEATURE-2026-009): the workstation the page showed, an empty text when it showed none; not the current one any more = Conflict, nothing is closed.</summary>
     private void HandleAcknowledgeAllErrors(in WsMessageContext<EmtSession, EmtWebsocket> ctx, JObject message, JToken token)
     {
         const string response = Constants.Frontend.Responses.ACKNOWLEDGE_ALL_ERRORS;
-        var result = Errors.AcknowledgeAll(ctx.session.UserGuid);
+        if (!TryGetOptionalString(message, "WorkstationId", out var workstationText))
+        {
+            Send(ctx, CreateInvalidPayload(response, token, message, "WorkstationId"));
+            return;
+        }
+
+        Guid? expectedWorkstationId = null;
+        if (workstationText is not null)
+        {
+            var workstationId = Guid.Empty;
+            if (workstationText.Length > 0 && !Guid.TryParse(workstationText, out workstationId))
+            {
+                Send(ctx, CreateInvalidPayload(response, token, message, "WorkstationId"));
+                return;
+            }
+
+            expectedWorkstationId = workstationId;
+        }
+
+        var result = Errors.AcknowledgeAll(ctx.session.UserGuid, expectedWorkstationId);
         if (!result.Successful)
         {
             Send(ctx, CreateFailure(response, token, message, result));

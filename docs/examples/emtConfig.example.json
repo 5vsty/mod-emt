@@ -35,7 +35,8 @@
     },
     "ReportPage": {
       "TileFields": ["Status", "Title"],
-      "ColoredTiles": ["NEW", "ACKNOWLEDGED", "IN_PROGRESS"]
+      "ColoredTiles": ["NEW", "ACKNOWLEDGED", "IN_PROGRESS"],
+      "UserGuide": { "default": "/docs/emt-reporter-guide.pdf", "de": "/docs/emt-reporter-guide.de.pdf" }
     }
   }
 }

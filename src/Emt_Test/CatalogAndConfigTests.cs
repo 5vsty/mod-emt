@@ -287,17 +287,21 @@ public class CatalogAndConfigTests
         CollectionAssert.AreEqual(new[] { "NEW", "ACKNOWLEDGED", "IN_PROGRESS" }, reportPage["ColoredTiles"]!.Values<string>().ToArray(), "tiles are coloured while the error is open");
         Assert.AreEqual("success", (string?)config.JsonRepresentation["StatusColors"]!["NEW"], "a new error is green on every screen");
 
+        Assert.AreEqual(0, reportPage["UserGuide"]!.Count(), "no own user guide by default: the page opens the one of the module");
+
         var site = new JObject
         {
             ["ModuleVersion"] = "1",
             ["ModuleInstanceName"] = "x",
-            ["ReportPage"] = new JObject { ["TileFields"] = new JArray("Title", "Code", "ReportedAt") },
+            ["ReportPage"] = new JObject { ["TileFields"] = new JArray("Title", "Code", "ReportedAt"), ["UserGuide"] = new JObject { ["default"] = "/docs/guide.pdf", ["de"] = "/docs/guide.de.pdf" } },
         };
         Assert.IsTrue(ModuleConfig.TryCreate(Guid.NewGuid(), site, DefaultConfig(), out var changed));
 
         var changedPage = (JObject)changed.JsonRepresentation["ReportPage"]!;
         CollectionAssert.AreEqual(new[] { "Title", "Code", "ReportedAt" }, changedPage["TileFields"]!.Values<string>().ToArray(), "the list of the site replaces the default list");
         Assert.AreEqual(3, changedPage["ColoredTiles"]!.Count(), "settings the site did not set keep their default");
+        Assert.AreEqual("/docs/guide.pdf", (string?)changedPage["UserGuide"]!["default"]);
+        Assert.AreEqual("/docs/guide.de.pdf", (string?)changedPage["UserGuide"]!["de"]);
     }
 
     [TestMethod]
