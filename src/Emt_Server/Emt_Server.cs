@@ -38,6 +38,7 @@ public class EmtServer
     private readonly CancellationToken StoppingToken;
 
     private RetentionJob? Retention;
+    private Chat.Integration.ChatModule? Chat;
 
     private EmtServer(IClient ilpClient, Client<EmtSession, EmtWebsocket> fsClient, ModuleConfig config, CancellationToken stoppingToken)
     {
@@ -288,6 +289,9 @@ public class EmtServer
             }
         }
 
+        // the chat between the reporter and the managers about an error; the errors are loaded at this point, its cleanup relies on that
+        Chat = Emt_Server.Chat.Integration.ChatModule.TryStart(ilp, FsClient, permissions, Config, index, errors, clock, StoppingToken);
+
         return true;
     }
 
@@ -335,6 +339,11 @@ public class EmtServer
         if (Retention is not null)
         {
             _ = Retention.RunAsync(TimeSpan.FromHours(Config.CleanupIntervalHours), StoppingToken);
+        }
+
+        if (Chat is not null)
+        {
+            _ = Chat.RunRetentionAsync(TimeSpan.FromHours(Config.CleanupIntervalHours), StoppingToken);
         }
 
         Logging.Log(LogLevel.Info, $"{LOG_PREFIX} Start Operating!");
