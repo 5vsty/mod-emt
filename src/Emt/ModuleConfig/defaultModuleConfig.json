@@ -1,0 +1,49 @@
+{
+  "Active": false,
+  "TranslationsPath": "",
+  "Retention": {
+    "CleanupIntervalHours": 24
+  },
+  "Location": {
+    "Enabled": true,
+    "FdfVersion": 1,
+    "ProjectPath": "Config/project.json",
+    "SelectableAreaTypes": []
+  },
+  "ErrorNumber": {
+    "Prefix": "EMT-",
+    "MinDigits": 6
+  },
+  "List": {
+    "LiveUpdateDebounceMs": 1000
+  },
+  "Workstation": {
+    "Enabled": false,
+    "HallLabels": {},
+    "FloorLabels": {}
+  },
+  "Chat": {
+    "Enabled": false
+  },
+  "Notifications": {
+    "Enabled": false,
+    "FacilityId": ""
+  },
+  "Ticketing": {
+    "Enabled": true
+  },
+  "StatusColors": {
+    "NEW": "success",
+    "ACKNOWLEDGED": "warning",
+    "IN_PROGRESS": "info",
+    "RESOLVED": "neutral",
+    "CLOSED": "neutral",
+    "REJECTED": "neutral",
+    "CANCELLED": "neutral"
+  },
+  "ReportPage": {
+    "TileFields": ["Status", "Title"],
+    "ColoredTiles": ["NEW", "ACKNOWLEDGED", "IN_PROGRESS"],
+    "UserGuide": {}
+  }
+}
