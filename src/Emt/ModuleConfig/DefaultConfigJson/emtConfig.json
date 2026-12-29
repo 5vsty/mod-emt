@@ -25,6 +25,9 @@
       "HallLabels": {},
       "FloorLabels": {}
     },
+    "Chat": {
+      "Enabled": true
+    },
     "Notifications": {
       "Enabled": false,
       "FacilityId": ""
