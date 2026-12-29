@@ -81,7 +81,7 @@ internal class FakeIlp : IClientController
         return null;
     }
 
-    public ExecutionResponse SendChangeRequest(ChangeRequest changeRequest)
+    public virtual ExecutionResponse SendChangeRequest(ChangeRequest changeRequest)
     {
         if (Failure is not null)
         {

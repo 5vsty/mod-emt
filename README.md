@@ -150,6 +150,33 @@ contain the block (enabled, as a sample for a site) and the scope with the four 
 - **Start**: links to a template that is missing on ILP are only logged as warnings; such a workstation keeps its codes and must be saved
   without the template (or with another one).
 
+## Chat about errors
+
+The reporter of an error and the managers can write to each other about it: one conversation per open error, shared by all managers. The code
+lives in `src/Emt/Chat/` and `src/Emt_Server/Chat/`; it is started by `ChatModule.TryStart` at the end of the EMT start and is isolated from it
+(a failing start is logged, every chat request is then answered with `Unavailable`, the error part keeps running).
+
+The core only knows "topics" (id, title, owner, open or not). Everything about errors is in `Chat/Integration/`, and only that folder may use the
+other parts of EMT, so the core can be moved to another module later.
+
+| Topic | Rule |
+|---|---|
+| Switch | ModuleConfig block `Chat.Enabled`; missing = off. An existing site does not get the key by itself: the default config is written to ILP only once |
+| Permissions | the reporter of the error with `Report-Errors`, and everybody with `Manage-Errors`; no permission of its own. Every request checks them again |
+| **Deletion** | when an error ends (`RESOLVED`, `CLOSED`, `REJECTED`, `CANCELLED`, also by "Acknowledge all" or by its ticket) its conversation is **deleted at once and for good**. What is left over (EMT was off, ILP refused) is deleted at the start and every `CleanupIntervalHours` |
+| Order of the list | the newest first: by the last message; an error without a message by the time it was reported |
+| Unread | a badge for both sides. An answer of one manager counts as read for all managers |
+| Notifications | with the Notifications module: at most one active "new message" notification per conversation and manager, 5 seconds after the message if it is still unread, without the text of the message. Type `EMT_NOTIF_CHAT_MESSAGE`, translated by the files of `vis-emt` |
+| Limits | 1000 characters per message, 500 messages per conversation, 40 quick messages of 200 characters |
+| Messages | id `33d46b35-…` (EMT): `funcGetChatConversations`, `funcGetChatMessages`, `funcSendChatMessage`, `funcMarkChatRead`, `funcGetChatQuickMessages`, `funcSaveChatQuickMessages`; pushes `funcChatMessageAdded`, `funcChatConversationChanged` (`Read` / `Deleted`), `funcChatQuickMessagesChanged`, `funcOpenChat` |
+
+| ILP path | Content |
+|---|---|
+| `Emt/Chat/Conversations/<ErrorId>` | one dictionary per conversation; `Messages/<n>` holds up to 50 messages as one JSON text |
+| `Emt/Chat/QuickMessages` | the prepared sentences (one list for the site) and their version |
+
+Rollback: `Chat.Enabled: false` hides the chat and stops the deletion; the data stays on ILP.
+
 ## Known limitations
 
 - Notifications are optional and off by default, see "Notifications" above.
