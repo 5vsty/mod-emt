@@ -17,16 +17,22 @@ internal sealed class NotificationMaintenance
     internal static readonly TimeSpan SlowRegistrationInterval = TimeSpan.FromMinutes(5);
     internal static readonly TimeSpan SweepInterval = TimeSpan.FromMinutes(5);
 
+    /// <summary>The notifications that are missing for a manager are sent every 5 minutes (FEATURE-2026-010 N-03).</summary>
+    internal static readonly TimeSpan ResendInterval = TimeSpan.FromMinutes(5);
+
     private readonly IlpNotificationPublisher Publisher;
     private readonly Action Sweep;
+    private readonly Action? Resend;
     private int Attempts;
     private DateTime LastAttempt = DateTime.MinValue;
     private DateTime LastSweep = DateTime.MinValue;
+    private DateTime LastResend = DateTime.MinValue;
 
-    public NotificationMaintenance(IlpNotificationPublisher publisher, Action sweep)
+    public NotificationMaintenance(IlpNotificationPublisher publisher, Action sweep, Action? resend = null)
     {
         Publisher = publisher;
         Sweep = sweep;
+        Resend = resend;
     }
 
     /// <summary>Runs one pass; never throws.</summary>
@@ -60,6 +66,13 @@ internal sealed class NotificationMaintenance
         {
             LastSweep = now;
             Try("The sweep of the notifications of ended errors", Sweep);
+        }
+
+        // the notifications that are missing for a manager (a send failed, a manager was authorised later) are sent at the start and every 5 minutes
+        if (Resend is not null && now - LastResend >= ResendInterval)
+        {
+            LastResend = now;
+            Try("The resend of the missing notifications", Resend);
         }
     }
 

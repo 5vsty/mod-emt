@@ -22,6 +22,9 @@ public static class ErrorEventTypes
 /// </summary>
 public class ErrorEvent
 {
+    /// <summary>The <see cref="Action"/> of a status change that the ticket of the error caused.</summary>
+    public const string TICKET_ACTION = "Ticket";
+
     /// <summary>Sequence number inside the error (1, 2, 3, ...).</summary>
     public int Seq { get; set; }
     public string EventType { get; set; } = string.Empty;
@@ -143,6 +146,12 @@ public class ErrorRecord
         .OrderByDescending(e => e.Seq)
         .Select(e => e.Text!.Trim())
         .FirstOrDefault() ?? string.Empty;
+
+    /// <summary>The ticket ended the error and nobody of EMT did: only such an error becomes active again when its ticket is opened again.</summary>
+    public bool WasEndedByTicket() => ErrorLifecycle.IsEnded(Status) && Events.LastOrDefault(e => e.EventType == ErrorEventTypes.STATUS_CHANGED)?.Action == ErrorEvent.TICKET_ACTION;
+
+    /// <summary>The last change made the error active again (its ticket was opened again).</summary>
+    public bool WasJustReopened() => ErrorLifecycle.IsActive(Status) && Events.LastOrDefault() is { EventType: ErrorEventTypes.STATUS_CHANGED, Action: ErrorEvent.TICKET_ACTION };
 
     public static string SerializeEvents(IEnumerable<ErrorEvent> events) => new JArray(events.Select(e => e.ToJson())).ToString(Formatting.None);
 

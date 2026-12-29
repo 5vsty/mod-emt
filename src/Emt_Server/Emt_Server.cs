@@ -210,7 +210,7 @@ public class EmtServer
         {
             // FR-24…FR-27: the notifications of an error are created for the people concerned and archived in the background, EMT works without the Notifications module
             var publisher = new IlpNotificationPublisher(ilp, Constants.Service.APP_NAME, Config.NotificationsFacilityId);
-            var notificationObserver = new NotificationObserver(publisher, errors, permissions.HasPermission, () => permissions.GetUsersWithPermission(Constants.Permissions.MANAGE_ERRORS), StoppingToken);
+            var notificationObserver = new NotificationObserver(publisher, errors, permissions.HasPermission, () => permissions.GetUsersWithPermission(Constants.Permissions.MANAGE_ERRORS), StoppingToken, false, errors.GetTicketStatus);
             publisher.OpenRequested = push.SendOpenError;
             publisher.TicketRequested = push.SendCreateTicket;
             errors.AddObserver(notificationObserver);
@@ -218,7 +218,7 @@ public class EmtServer
             // the notifications of an earlier run: a click on them must work right after the start, not only after a new notification of the type; the same background task then
             // archives the notifications of ended errors that were missed (the Notifications module was down when the error ended, or the error ended before this version)
             // FEATURE-2026-007 CR-01: one pass catches its own exceptions, so the task does not end on a failure of ILP or of the Notifications module
-            var maintenance = new NotificationMaintenance(publisher, notificationObserver.SweepEnded);
+            var maintenance = new NotificationMaintenance(publisher, notificationObserver.SweepEnded, notificationObserver.ResendMissing);
             _ = Task.Run(async () =>
             {
                 while (!StoppingToken.IsCancellationRequested)

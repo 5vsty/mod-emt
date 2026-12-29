@@ -11,6 +11,12 @@ public interface INotificationPublisher
 
     /// <summary>Moves the notification from the active list to the history.</summary>
     bool TryArchive(string notificationId);
+
+    /// <summary>Sets the fields that follow the error (status, ticket) of an active notification; only what changed is written and nothing new is created. False when it is not active or could not be written.</summary>
+    bool TryUpdateFields(string notificationId, NotificationFields fields);
+
+    /// <summary>The user an active notification is for; false when it is not active (archived, removed) or cannot be read.</summary>
+    bool TryGetRecipient(string notificationId, out Guid recipientUserId);
 }
 
 /// <summary>What the observer needs to know about an error and where it keeps the notifications of it (the error service).</summary>
@@ -23,4 +29,7 @@ public interface INotificationStateStore
 
     /// <summary>The ids of the errors that have ended and still have active notifications (for the sweep that archives what was missed, FEATURE-2026-007 FR-B3).</summary>
     IReadOnlyList<Guid> GetEndedWithNotifications();
+
+    /// <summary>The ids of the errors that have not ended (FEATURE-2026-010 N-03: each of them needs a notification for every manager).</summary>
+    IReadOnlyList<Guid> GetActive();
 }

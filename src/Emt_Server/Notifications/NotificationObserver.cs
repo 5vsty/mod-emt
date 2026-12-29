@@ -15,19 +15,25 @@ public class NotificationObserver : IErrorObserver
     private const string LOG_PREFIX = $"[{nameof(NotificationObserver)}]";
     private const char SEPARATOR = ';';
 
+    /// <summary>How many failed sends one pass of <see cref="ResendMissing"/> tolerates before it gives up until the next pass (a Notifications module that is down is not asked for every manager of every error).</summary>
+    internal const int MaxFailuresPerResend = 5;
+
     private readonly INotificationPublisher Publisher;
     private readonly INotificationStateStore Store;
     private readonly Func<Guid, string, bool> HasPermission;
     private readonly Func<IReadOnlyCollection<Guid>> GetManagers;
+    private readonly Func<ErrorRecord, string> GetTicketStatus;
     private readonly Channel<Action>? Queue;
 
     /// <param name="runInline">true = run each job at once on the calling thread (tests).</param>
-    public NotificationObserver(INotificationPublisher publisher, INotificationStateStore store, Func<Guid, string, bool> hasPermission, Func<IReadOnlyCollection<Guid>> getManagers, CancellationToken stoppingToken, bool runInline = false)
+    /// <param name="getTicketStatus">error → the status of its ticket as the ticketing module has it now (Open, InProgress, Done); null = no ticketing, always empty.</param>
+    public NotificationObserver(INotificationPublisher publisher, INotificationStateStore store, Func<Guid, string, bool> hasPermission, Func<IReadOnlyCollection<Guid>> getManagers, CancellationToken stoppingToken, bool runInline = false, Func<ErrorRecord, string>? getTicketStatus = null)
     {
         Publisher = publisher;
         Store = store;
         HasPermission = hasPermission;
         GetManagers = getManagers;
+        GetTicketStatus = getTicketStatus ?? (_ => string.Empty);
 
         if (!runInline)
         {
@@ -41,9 +47,13 @@ public class NotificationObserver : IErrorObserver
         try
         {
             var snapshot = error.Clone();
-            var messages = NotificationRecipients.Resolve(snapshot, changeType, HasPermission, GetManagers);
+            var ticketStatus = GetTicketStatus(snapshot);
+            var messages = NotificationRecipients.Resolve(snapshot, changeType, HasPermission, GetManagers).Select(message => message with { TicketStatus = ticketStatus }).ToList();
             var archiveAll = changeType == ErrorChangeType.Updated && ErrorLifecycle.IsEnded(snapshot.Status);
-            if (messages.Count == 0 && !archiveAll)
+
+            // what became of the error or of its ticket is carried to its notifications (N-02); an error that ended is written by ArchiveAll, right before it is archived
+            var update = changeType is ErrorChangeType.Updated or ErrorChangeType.Refreshed && !archiveAll;
+            if (messages.Count == 0 && !archiveAll && !update)
             {
                 return;
             }
@@ -56,8 +66,12 @@ public class NotificationObserver : IErrorObserver
                 {
                     ArchiveAll(snapshot.Id);
                 }
+                else if (update)
+                {
+                    UpdateFields(snapshot.Id, NotificationFields.Of(snapshot, ticketStatus));
+                }
 
-                Publish(snapshot, actorName, messages);
+                _ = Publish(snapshot, actorName, messages, false);
             });
         }
         catch (Exception exception)
@@ -65,6 +79,55 @@ public class NotificationObserver : IErrorObserver
             Logging.Log(LogLevel.Error, exception, $"{LOG_PREFIX} The notifications of error {error.ErrorNumber} could not be created");
         }
     }
+
+    /// <summary>
+    /// FEATURE-2026-010 N-03: every error that has not ended gets a notification for every manager who has none for it: a send that failed (the Notifications module was down), a manager who was
+    /// authorised after the error was reported, an error that was reported before the notifications existed. Never for the reporter of the error, never a second one for a manager who has one.
+    /// Called when the module is reachable at the start and then every 5 minutes. The work runs in the order of the other jobs, one at a time, and every send checks again who has a notification,
+    /// so a pass that overlaps another pass or the normal send of a new error sends nothing twice.
+    /// A manager who has no notification for an open error gets one: this module has no way for a user to dismiss or archive a notification (the buttons are Open and Create ticket, which keep it,
+    /// FEATURE-2026-007 FR-B2), so a missing notification is never a decision of the manager. What an administrator deletes from ILP is sent again once; a dismissal feature would need to be remembered here.
+    /// </summary>
+    public void ResendMissing()
+    {
+        try
+        {
+            Enqueue(ResendMissingNow);
+        }
+        catch (Exception exception)
+        {
+            Logging.Log(LogLevel.Error, exception, $"{LOG_PREFIX} The resend of the missing notifications failed");
+        }
+    }
+
+    private void ResendMissingNow()
+    {
+        var managers = GetManagers().Distinct().ToList();
+        if (managers.Count == 0)
+        {
+            return;
+        }
+
+        var failures = 0;
+        foreach (var errorId in Store.GetActive())
+        {
+            if (failures >= MaxFailuresPerResend)
+            {
+                Logging.Log(LogLevel.Warning, $"{LOG_PREFIX} {failures} notifications could not be sent, the rest is tried in the next pass");
+                return;
+            }
+
+            if (!Store.TryGet(errorId, out var error) || ErrorLifecycle.IsEnded(error.Status))
+            {
+                continue;
+            }
+
+            var ticketStatus = GetTicketStatus(error);
+            var messages = managers.Where(user => user != error.ReporterUserId).Select(user => new NotificationMessage(user, NotificationKinds.NEW_ERROR, string.Empty, ticketStatus)).ToList();
+            failures += Publish(error, error.ReporterName, messages, true);
+        }
+    }
+
 
     /// <summary>
     /// Archives the notifications of every ended error that still has active ones: those whose archiving failed (the Notifications module was down when the error ended) and
@@ -128,16 +191,43 @@ public class NotificationObserver : IErrorObserver
 
     private static List<string> Parse(string notificationIds) => notificationIds.Split(SEPARATOR, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
 
-    private void Publish(ErrorRecord snapshot, string actorName, List<NotificationMessage> messages)
+    /// <summary>The users who have an active notification of the error (read from the notifications themselves, a notification that is not active any more does not count).</summary>
+    private HashSet<Guid> GetCovered(ErrorRecord error)
     {
-        if (messages.Count == 0)
+        var covered = new HashSet<Guid>();
+        foreach (var id in Parse(error.NotificationId))
         {
-            return;
+            if (Publisher.TryGetRecipient(id, out var recipient))
+            {
+                _ = covered.Add(recipient);
+            }
+        }
+
+        return covered;
+    }
+
+    /// <summary>
+    /// Creates the notifications of the messages that are still missing: a user who already has an active notification of the error gets none (the send of a new error and a pass of
+    /// <see cref="ResendMissing"/> can both see the same error). <paramref name="stopAtFirstFailure"/>: a pass of the resend does not try the other users of an error after a failed send.
+    /// </summary>
+    /// <returns>The number of sends that failed.</returns>
+    private int Publish(ErrorRecord snapshot, string actorName, List<NotificationMessage> messages, bool stopAtFirstFailure)
+    {
+        if (messages.Count == 0 || !Store.TryGet(snapshot.Id, out var before))
+        {
+            return 0;
+        }
+
+        var covered = GetCovered(before);
+        var missing = messages.Where(message => !covered.Contains(message.UserId)).GroupBy(message => message.UserId).Select(group => group.First()).ToList();
+        if (missing.Count == 0)
+        {
+            return 0;
         }
 
         var created = new List<string>();
         var failed = 0;
-        foreach (var message in messages)
+        foreach (var message in missing)
         {
             if (Publisher.TryPublish(snapshot, message, actorName, out var notificationId))
             {
@@ -146,23 +236,42 @@ public class NotificationObserver : IErrorObserver
             else
             {
                 failed++;
+                if (stopAtFirstFailure)
+                {
+                    break;
+                }
             }
         }
 
         if (failed > 0)
         {
-            Logging.Log(LogLevel.Warning, $"{LOG_PREFIX} {failed} of {messages.Count} notifications of error {snapshot.ErrorNumber} were not created");
+            Logging.Log(LogLevel.Warning, $"{LOG_PREFIX} {failed} of {missing.Count} notifications of error {snapshot.ErrorNumber} were not created");
         }
 
         if (!Store.TryGet(snapshot.Id, out var current))
         {
-            return;
+            return failed;
         }
 
         var all = Parse(current.NotificationId);
         all.AddRange(created);
         var state = all.Count > 0 ? ErrorRecord.NOTIFICATION_ACTIVE : failed > 0 ? ErrorRecord.NOTIFICATION_FAILED : current.NotificationState;
         _ = Store.TrySetNotification(snapshot.Id, string.Join(SEPARATOR, all), state);
+        return failed;
+    }
+
+    /// <summary>Writes the status of the error and of its ticket into every active notification of the error; a notification that is not active any more is skipped. Writes nothing that did not change (the Notifications client checks).</summary>
+    private void UpdateFields(Guid errorId, NotificationFields fields)
+    {
+        if (!Store.TryGet(errorId, out var error))
+        {
+            return;
+        }
+
+        foreach (var id in Parse(error.NotificationId))
+        {
+            _ = Publisher.TryUpdateFields(id, fields);
+        }
     }
 
     private void ArchiveAll(Guid errorId)
@@ -177,6 +286,9 @@ public class NotificationObserver : IErrorObserver
         {
             return;
         }
+
+        // the history keeps what the notifications say when they are archived: the end result of the error and of its ticket
+        UpdateFields(errorId, NotificationFields.Of(error, GetTicketStatus(error)));
 
         // one that cannot be moved now stays in the list and is tried again with the next change
         var remaining = ids.Where(id => !Publisher.TryArchive(id)).ToList();

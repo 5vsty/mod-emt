@@ -36,7 +36,7 @@ public class IlpNotificationPublisher : INotificationPublisher
     internal const string LEGACY_CRITICAL_TYPE = $"{TYPE_PREFIX}{NotificationKinds.NEW_ERROR}_CRITICAL";
 
     private static readonly string[] LegacyKinds = ["ASSIGNED", "ASSIGNEE_CHANGED", "STATUS_CHANGED", "NOTE_ADDED", "SEVERITY_CHANGED"];
-    private static readonly string[] CustomFieldNames = ["ErrorNumber", "ErrorCode", "CodeTitle", "CodeTitle_de", "CodeTitle_en", "LocationPath", "ActorName", "Detail", "Detail_de", "Detail_en", "Severity"];
+    private static readonly string[] CustomFieldNames = ["ErrorNumber", "ErrorCode", "CodeTitle", "CodeTitle_de", "CodeTitle_en", "LocationPath", "ActorName", "Detail", "Detail_de", "Detail_en", "Severity", NotificationFields.ERROR_STATUS_KEY, NotificationFields.TICKET_NUMBER_KEY, NotificationFields.TICKET_STATUS_KEY];
 
     private readonly IClientController Ilp;
     private readonly string ApplicationName;
@@ -95,7 +95,23 @@ public class IlpNotificationPublisher : INotificationPublisher
             return false;
         }
 
-        var customFields = new Dictionary<string, object>
+        var customFields = BuildCustomFields(error, message, actorName);
+
+        if (!client.TryCreateNotification(typeIdentifier, error.Id, FacilityId, message.UserId, customFields, out var id))
+        {
+            ResetClient();
+            return false;
+        }
+
+        notificationId = id.ToString();
+        return true;
+    }
+
+    /// <summary>The custom fields of a new notification: what the notification shows, and the fields that follow the error (<see cref="NotificationFields"/>), so it is complete from the start. All text.</summary>
+    internal static Dictionary<string, object> BuildCustomFields(ErrorRecord error, NotificationMessage message, string actorName)
+    {
+        var fields = NotificationFields.Of(error, message.TicketStatus);
+        return new Dictionary<string, object>
         {
             ["ErrorNumber"] = error.ErrorNumber,
             ["ErrorCode"] = error.ErrorCode,
@@ -108,16 +124,34 @@ public class IlpNotificationPublisher : INotificationPublisher
             ["Detail_de"] = message.Detail,
             ["Detail_en"] = message.Detail,
             ["Severity"] = error.Severity.ToWire(),
+            [NotificationFields.ERROR_STATUS_KEY] = fields.ErrorStatus,
+            [NotificationFields.TICKET_NUMBER_KEY] = fields.TicketNumber,
+            [NotificationFields.TICKET_STATUS_KEY] = fields.TicketStatus,
         };
+    }
 
-        if (!client.TryCreateNotification(typeIdentifier, error.Id, FacilityId, message.UserId, customFields, out var id))
+    public bool TryUpdateFields(string notificationId, NotificationFields fields)
+    {
+        if (!Guid.TryParse(notificationId, out var id) || !TryGetClient(out var client))
         {
-            ResetClient();
             return false;
         }
 
-        notificationId = id.ToString();
-        return true;
+        // not active any more (archived, removed): nothing to update, and not a failure of the client
+        if (!Ilp.TryGetState($"{NotificationConstants.Ilp.Paths.NOTIFICATIONS}/{notificationId}", out _))
+        {
+            return false;
+        }
+
+        return client.TryUpdateCustomFields(id, fields.ToDictionary());
+    }
+
+    public bool TryGetRecipient(string notificationId, out Guid recipientUserId)
+    {
+        recipientUserId = Guid.Empty;
+        return Ilp.TryGetState($"{NotificationConstants.Ilp.Paths.NOTIFICATIONS}/{notificationId}/{NotificationConstants.RECIPIENT_USER_ID}", out var state)
+            && state is StringState text
+            && Guid.TryParse(text.Value, out recipientUserId);
     }
 
     /// <summary>

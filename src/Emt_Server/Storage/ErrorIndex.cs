@@ -141,6 +141,20 @@ public class ErrorIndex
         }
     }
 
+    /// <summary>
+    /// The same error (type and workstation; without a workstation: type and reporter) was reported again after this one ended. It counts also when it ended meanwhile, so an old error
+    /// does not come back late.
+    /// </summary>
+    public bool WasReportedAgain(ErrorRecord ended)
+    {
+        var endedAt = ended.GetEndedAt();
+        lock (Lock)
+        {
+            return ErrorsById.Values.Any(e => e.Id != ended.Id && e.ErrorCodeId == ended.ErrorCodeId && e.WorkstationId == ended.WorkstationId
+                && (e.WorkstationId is not null || e.ReporterUserId == ended.ReporterUserId) && e.ReportedAt >= endedAt);
+        }
+    }
+
     private void AddInternal(ErrorRecord record)
     {
         var copy = record.Clone();

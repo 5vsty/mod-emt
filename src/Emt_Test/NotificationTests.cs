@@ -12,6 +12,11 @@ internal class FakeNotificationPublisher : INotificationPublisher
 {
     public List<(Guid ErrorId, NotificationMessage Message, string Actor, string Id)> Published { get; } = [];
     public List<string> Archived { get; } = [];
+    public List<(string Id, NotificationFields Fields)> Updated { get; } = [];
+    /// <summary>Everything that happened to the notifications, in order: "publish:id", "update:id", "archive:id".</summary>
+    public List<string> Log { get; } = [];
+    /// <summary>The active notifications and whom they are for.</summary>
+    public Dictionary<string, Guid> Recipients { get; } = [];
     public bool FailPublish { get; set; }
     public bool FailArchive { get; set; }
     public bool ThrowOnPublish { get; set; }
@@ -31,6 +36,8 @@ internal class FakeNotificationPublisher : INotificationPublisher
 
         notificationId = Guid.NewGuid().ToString();
         Published.Add((error.Id, message, actorName, notificationId));
+        Recipients[notificationId] = message.UserId;
+        Log.Add("publish:" + notificationId);
         return true;
     }
 
@@ -42,8 +49,24 @@ internal class FakeNotificationPublisher : INotificationPublisher
         }
 
         Archived.Add(notificationId);
+        _ = Recipients.Remove(notificationId);
+        Log.Add("archive:" + notificationId);
         return true;
     }
+
+    public bool TryUpdateFields(string notificationId, NotificationFields fields)
+    {
+        if (!Recipients.ContainsKey(notificationId))
+        {
+            return false;
+        }
+
+        Updated.Add((notificationId, fields));
+        Log.Add("update:" + notificationId);
+        return true;
+    }
+
+    public bool TryGetRecipient(string notificationId, out Guid recipientUserId) => Recipients.TryGetValue(notificationId, out recipientUserId);
 
     public List<(Guid UserId, string Kind, string Detail)> To(Guid errorId) => Published.Where(p => p.ErrorId == errorId).Select(p => (p.Message.UserId, p.Message.Kind, p.Message.Detail)).ToList();
 }
@@ -55,7 +78,7 @@ public class NotificationTests
 
     private static NotificationObserver Attach(TestEnvironment env, FakeNotificationPublisher publisher, bool inline = true, CancellationToken token = default)
     {
-        var observer = new NotificationObserver(publisher, env.Errors, env.Permissions.HasPermission, () => env.Permissions.GetUsersWithPermission(Constants.Permissions.MANAGE_ERRORS), token, inline);
+        var observer = new NotificationObserver(publisher, env.Errors, env.Permissions.HasPermission, () => env.Permissions.GetUsersWithPermission(Constants.Permissions.MANAGE_ERRORS), token, inline, env.Errors.GetTicketStatus);
         env.Errors.AddObserver(observer);
         return observer;
     }
@@ -109,7 +132,7 @@ public class NotificationTests
         var publisher = new FakeNotificationPublisher();
         _ = Attach(env, publisher);
 
-        // the ticket is linked, changes its status and is opened again: nobody is told
+        // the ticket is linked and changes its status: nobody is told
         var ticket = Guid.NewGuid();
         Assert.IsTrue(env.Errors.ApplyTicket(created.Id, new TicketSnapshot(ticket, "TI00000001", TicketStatuses.OPEN, TestEnvironment.Gil, false)));
         env.TicketStatuses[ticket] = TicketStatuses.IN_PROGRESS;
@@ -119,6 +142,25 @@ public class NotificationTests
         Assert.AreEqual(0, publisher.Archived.Count, "the error is still active, its notifications stay");
         Assert.AreEqual(0, NotificationRecipients.Resolve(Reload(env, created.Id), ErrorChangeType.Updated, env.Permissions.HasPermission, () => [TestEnvironment.Ben]).Count);
         Assert.AreEqual(0, NotificationRecipients.Resolve(Reload(env, created.Id), ErrorChangeType.Refreshed, env.Permissions.HasPermission, () => [TestEnvironment.Ben]).Count);
+    }
+
+    [TestMethod]
+    public void UT_NTF_03_An_error_that_is_active_again_is_told_to_the_managers_again()
+    {
+        var env = new TestEnvironment();
+        var publisher = new FakeNotificationPublisher();
+        _ = Attach(env, publisher);
+        var created = env.Submit(TestEnvironment.Anna);
+        var ticket = new TicketSnapshot(Guid.NewGuid(), "TI00000001", TicketStatuses.DONE, null, false);
+        Assert.IsTrue(env.Errors.ApplyTicket(created.Id, ticket));
+        Assert.AreEqual(3, publisher.Published.Count);
+        Assert.AreEqual(3, publisher.Archived.Count);
+
+        Assert.IsTrue(env.Errors.ApplyTicket(created.Id, ticket with { Status = TicketStatuses.IN_PROGRESS }));
+
+        Assert.AreEqual(6, publisher.Published.Count, "one more for each manager");
+        Assert.AreEqual(3, Ids(Reload(env, created.Id)).Length, "only the new ones are active");
+        Assert.AreEqual(3, publisher.Archived.Count);
     }
 
     [TestMethod]
@@ -670,5 +712,323 @@ public class NotificationTests
 
         Assert.IsTrue(ModuleConfig.TryCreate(Guid.NewGuid(), IlpConfig(new JObject { ["Enabled"] = false, ["FacilityId"] = facility.ToString() }), DefaultConfig(), out var off));
         Assert.IsFalse(off.NotificationsEnabled);
+    }
+}
+
+/// <summary>FEATURE-2026-010 N-02 (the notifications carry the status of the error and of its ticket) and N-03 (no error is left without a notification for a manager).</summary>
+[TestClass]
+public class NotificationStatusAndResendTests
+{
+    private static NotificationObserver Attach(TestEnvironment env, FakeNotificationPublisher publisher, bool subscribe = true)
+    {
+        var observer = new NotificationObserver(publisher, env.Errors, env.Permissions.HasPermission, () => env.Permissions.GetUsersWithPermission(Constants.Permissions.MANAGE_ERRORS), default, true, env.Errors.GetTicketStatus);
+        if (subscribe)
+        {
+            env.Errors.AddObserver(observer);
+        }
+
+        return observer;
+    }
+
+    private static string[] Ids(TestEnvironment env, Guid errorId) => env.Index.TryGet(errorId, out var error) ? error.NotificationId.Split(';', StringSplitOptions.RemoveEmptyEntries) : [];
+
+    private static List<Guid> Recipients(FakeNotificationPublisher publisher, Guid errorId) => publisher.Published.Where(p => p.ErrorId == errorId).Select(p => p.Message.UserId).ToList();
+
+    [TestMethod]
+    public void UT_NTF_40_A_ticket_that_is_created_updates_every_notification_of_the_error_and_creates_no_new_one()
+    {
+        var env = new TestEnvironment();
+        var publisher = new FakeNotificationPublisher();
+        _ = Attach(env, publisher);
+        var created = env.Submit(TestEnvironment.Anna);
+        var ids = Ids(env, created.Id);
+        var ticket = Guid.NewGuid();
+        env.TicketStatuses[ticket] = TicketStatuses.OPEN;
+
+        Assert.IsTrue(env.Errors.ApplyTicket(created.Id, new TicketSnapshot(ticket, "TI00000001", TicketStatuses.OPEN, null, false)));
+
+        Assert.AreEqual(3, publisher.Published.Count, "no notification is created by the update");
+        CollectionAssert.AreEquivalent(ids, publisher.Updated.Select(u => u.Id).ToArray(), "all notifications of the error");
+        Assert.IsTrue(publisher.Updated.All(u => u.Fields == new NotificationFields("NEW", "TI00000001", "Open")));
+    }
+
+    [TestMethod]
+    public void UT_NTF_41_A_change_of_the_status_of_the_ticket_is_carried_to_the_notifications()
+    {
+        var env = new TestEnvironment();
+        var publisher = new FakeNotificationPublisher();
+        _ = Attach(env, publisher);
+        var created = env.Submit(TestEnvironment.Anna);
+        var ticket = Guid.NewGuid();
+        env.TicketStatuses[ticket] = TicketStatuses.OPEN;
+        Assert.IsTrue(env.Errors.ApplyTicket(created.Id, new TicketSnapshot(ticket, "TI00000001", TicketStatuses.OPEN, null, false)));
+        publisher.Updated.Clear();
+
+        env.TicketStatuses[ticket] = TicketStatuses.IN_PROGRESS;
+        env.Errors.RefreshTicket(ticket);
+
+        Assert.AreEqual(3, publisher.Updated.Count);
+        Assert.IsTrue(publisher.Updated.All(u => u.Fields == new NotificationFields("NEW", "TI00000001", "InProgress")));
+        Assert.AreEqual(3, publisher.Published.Count);
+        Assert.AreEqual(0, publisher.Archived.Count, "the error is still open");
+    }
+
+    [TestMethod]
+    public void UT_NTF_42_The_final_state_is_written_right_before_the_notifications_are_archived()
+    {
+        var env = new TestEnvironment();
+        var publisher = new FakeNotificationPublisher();
+        _ = Attach(env, publisher);
+        var byTicket = env.Submit(TestEnvironment.Anna);
+        var byManager = env.Submit(TestEnvironment.Anna);
+        var ticket = Guid.NewGuid();
+        env.TicketStatuses[ticket] = TicketStatuses.DONE;
+        publisher.Log.Clear();
+        publisher.Updated.Clear();
+
+        Assert.IsTrue(env.Errors.ApplyTicket(byTicket.Id, new TicketSnapshot(ticket, "TI00000002", TicketStatuses.DONE, null, false)));
+        Assert.IsTrue(env.Errors.Resolve(TestEnvironment.Ben, byManager.Id, byManager.Version, null).Successful);
+
+        var ticketFields = publisher.Updated.Where(u => u.Fields.TicketNumber == "TI00000002").ToList();
+        Assert.AreEqual(3, ticketFields.Count);
+        Assert.IsTrue(ticketFields.All(u => u.Fields == new NotificationFields("RESOLVED", "TI00000002", "Done")), "the history gets the result");
+        var managerFields = publisher.Updated.Where(u => u.Fields.TicketNumber.Length == 0).ToList();
+        Assert.AreEqual(3, managerFields.Count);
+        Assert.IsTrue(managerFields.All(u => u.Fields == new NotificationFields("RESOLVED", "", "")));
+        foreach (var archived in publisher.Archived)
+        {
+            Assert.IsTrue(publisher.Log.IndexOf("update:" + archived) < publisher.Log.IndexOf("archive:" + archived), "updated before it is archived");
+        }
+
+        Assert.AreEqual(6, publisher.Archived.Count);
+        Assert.AreEqual(6, publisher.Published.Count, "nothing new");
+    }
+
+    [TestMethod]
+    public void UT_NTF_43_The_sweep_of_an_ended_error_also_writes_the_final_state_first()
+    {
+        var env = new TestEnvironment();
+        var publisher = new FakeNotificationPublisher();
+        var observer = Attach(env, publisher);
+        var created = env.Submit(TestEnvironment.Anna);
+        publisher.FailArchive = true;
+        Assert.IsTrue(env.Errors.Resolve(TestEnvironment.Ben, created.Id, created.Version, null).Successful);
+        Assert.AreEqual(0, publisher.Archived.Count);
+        publisher.FailArchive = false;
+        publisher.Updated.Clear();
+
+        observer.SweepEnded();
+
+        Assert.AreEqual(3, publisher.Archived.Count);
+        Assert.AreEqual(3, publisher.Updated.Count);
+        Assert.IsTrue(publisher.Updated.All(u => u.Fields.ErrorStatus == "RESOLVED"));
+    }
+
+    [TestMethod]
+    public void UT_NTF_44_The_fields_have_the_wire_values_and_an_unknown_ticket_status_is_empty()
+    {
+        var env = new TestEnvironment();
+        var created = env.Submit(TestEnvironment.Anna);
+
+        Assert.AreEqual(new NotificationFields("NEW", "", ""), NotificationFields.Of(created, "Archived"));
+        Assert.AreEqual(new NotificationFields("NEW", "", "Open"), NotificationFields.Of(created, "Open"));
+        Assert.AreEqual("NEW", NotificationFields.Of(created, "").ErrorStatus);
+        foreach (var status in Enum.GetValues<ErrorStatus>())
+        {
+            created.Status = status;
+            Assert.AreEqual(status.ToWire(), NotificationFields.Of(created, "").ErrorStatus);
+        }
+    }
+
+    [TestMethod]
+    public void UT_NTF_45_The_notification_of_a_new_error_carries_the_fields()
+    {
+        var env = new TestEnvironment();
+        var created = env.Submit(TestEnvironment.Anna);
+        created.TicketNumber = "TI00000003";
+
+        var fields = IlpNotificationPublisher.BuildCustomFields(created, new NotificationMessage(TestEnvironment.Ben, NotificationKinds.NEW_ERROR, "", "InProgress"), "anna");
+
+        Assert.AreEqual("NEW", fields["ErrorStatus"]);
+        Assert.AreEqual("TI00000003", fields["TicketNumber"]);
+        Assert.AreEqual("InProgress", fields["TicketStatus"]);
+        Assert.IsTrue(fields.Values.All(value => value is string), "all strings");
+    }
+
+    [TestMethod]
+    public void UT_NTF_46_A_ticket_whose_status_is_not_known_any_more_keeps_the_status_the_notification_has()
+    {
+        var gone = new NotificationFields("RESOLVED", "TI00000001", "");
+        var open = new NotificationFields("NEW", "", "");
+
+        CollectionAssert.AreEquivalent(new[] { "ErrorStatus", "TicketNumber" }, gone.ToDictionary().Keys.ToArray(), "the ticket was archived: its status is not overwritten with an empty one");
+        CollectionAssert.AreEquivalent(new[] { "ErrorStatus", "TicketNumber", "TicketStatus" }, open.ToDictionary().Keys.ToArray(), "no ticket: all three are written");
+    }
+
+    [TestMethod]
+    public void UT_NTF_50_Notifications_that_failed_are_sent_by_the_loop_once_to_each_manager_and_never_twice()
+    {
+        var env = new TestEnvironment();
+        var publisher = new FakeNotificationPublisher { FailPublish = true };
+        var observer = Attach(env, publisher);
+        var created = env.Submit(TestEnvironment.Anna);
+        Assert.AreEqual(0, publisher.Published.Count);
+        Assert.AreEqual(ErrorRecord.NOTIFICATION_FAILED, env.Index.TryGet(created.Id, out var failed) ? failed.NotificationState : "");
+        publisher.FailPublish = false;
+
+        observer.ResendMissing();
+        observer.ResendMissing();
+
+        CollectionAssert.AreEquivalent(new[] { TestEnvironment.Ben, TestEnvironment.Gil, TestEnvironment.Hana }, Recipients(publisher, created.Id));
+        Assert.AreEqual(3, Ids(env, created.Id).Length);
+        Assert.AreEqual(ErrorRecord.NOTIFICATION_ACTIVE, env.Index.TryGet(created.Id, out var now) ? now.NotificationState : "");
+    }
+
+    [TestMethod]
+    public void UT_NTF_51_A_manager_who_is_authorised_later_gets_the_open_errors_and_the_reporter_and_the_others_get_nothing_more()
+    {
+        var env = new TestEnvironment();
+        var publisher = new FakeNotificationPublisher();
+        var observer = Attach(env, publisher);
+        var byAnna = env.Submit(TestEnvironment.Anna);
+        var byHana = env.Submit(TestEnvironment.Hana);
+        var ended = env.Submit(TestEnvironment.Anna);
+        Assert.IsTrue(env.Errors.Cancel(TestEnvironment.Anna, ended.Id, ended.Version, null).Successful);
+        var before = publisher.Published.Count;
+        env.Source.Grant(Constants.Permissions.MANAGE_ERRORS, TestEnvironment.Chris);
+
+        observer.ResendMissing();
+
+        CollectionAssert.AreEquivalent(new[] { TestEnvironment.Chris }, publisher.Published.Skip(before).Where(p => p.ErrorId == byAnna.Id).Select(p => p.Message.UserId).ToArray());
+        Assert.AreEqual(before + 2, publisher.Published.Count, "chris for both open errors only; Hana, the reporter of the second, is not told of her own error; the ended error is left alone");
+        Assert.IsFalse(Recipients(publisher, byHana.Id).Contains(TestEnvironment.Hana));
+        Assert.IsTrue(Recipients(publisher, byHana.Id).Contains(TestEnvironment.Chris));
+        Assert.IsFalse(Recipients(publisher, ended.Id).Contains(TestEnvironment.Chris));
+    }
+
+    [TestMethod]
+    public void UT_NTF_52_Two_loops_and_the_normal_send_never_create_a_notification_twice()
+    {
+        var env = new TestEnvironment();
+        var publisher = new FakeNotificationPublisher { FailPublish = true };
+        var first = Attach(env, publisher);
+        var second = Attach(env, publisher, false);
+        var created = env.Submit(TestEnvironment.Anna);
+        publisher.FailPublish = false;
+
+        first.ResendMissing();
+        second.ResendMissing();
+        first.ResendMissing();
+
+        var recipients = Recipients(publisher, created.Id);
+        Assert.AreEqual(3, recipients.Count);
+        Assert.AreEqual(3, recipients.Distinct().Count());
+        Assert.AreEqual(3, Ids(env, created.Id).Length);
+    }
+
+    [TestMethod]
+    public void UT_NTF_53_The_normal_send_skips_a_manager_who_already_has_a_notification_of_the_error()
+    {
+        // the loop can see an error between the moment it is stored and the moment its own send runs
+        var env = new TestEnvironment();
+        var publisher = new FakeNotificationPublisher();
+        var loop = Attach(env, publisher, false);
+        var normal = new TestObserverGate(env, publisher);
+        env.Errors.AddObserver(normal);
+        var created = env.Submit(TestEnvironment.Anna);
+        Assert.AreEqual(0, publisher.Published.Count, "the send of the new error has not run yet");
+
+        loop.ResendMissing();
+        normal.RunPending();
+
+        Assert.AreEqual(3, Recipients(publisher, created.Id).Count);
+        Assert.AreEqual(3, Recipients(publisher, created.Id).Distinct().Count());
+    }
+
+    [TestMethod]
+    public void UT_NTF_54_A_failing_module_is_asked_a_few_times_per_pass_not_once_for_every_manager_of_every_error()
+    {
+        var env = new TestEnvironment();
+        var publisher = new FakeNotificationPublisher { FailPublish = true };
+        var observer = Attach(env, publisher);
+        for (var i = 0; i < 20; i++)
+        {
+            _ = env.Submit(TestEnvironment.Anna);
+        }
+
+        var attempts = 0;
+        var counting = new CountingPublisher(publisher, () => attempts++);
+        var loop = new NotificationObserver(counting, env.Errors, env.Permissions.HasPermission, () => env.Permissions.GetUsersWithPermission(Constants.Permissions.MANAGE_ERRORS), default, true, env.Errors.GetTicketStatus);
+        loop.ResendMissing();
+
+        Assert.IsTrue(attempts > 0 && attempts <= NotificationObserver.MaxFailuresPerResend, $"{attempts} attempts");
+        _ = observer;
+    }
+
+    [TestMethod]
+    public void UT_NTF_55_The_maintenance_pass_resends_at_the_start_and_then_every_five_minutes()
+    {
+        var publisher = new IlpNotificationPublisher(new FakeIlp(), "Emt", Guid.NewGuid());
+        var resends = 0;
+        var maintenance = new NotificationMaintenance(publisher, () => { }, () => resends++);
+        var start = new DateTime(2026, 12, 28, 8, 0, 0, DateTimeKind.Utc);
+
+        maintenance.RunOnce(start);
+        maintenance.RunOnce(start.AddSeconds(10));
+        Assert.AreEqual(1, resends);
+        maintenance.RunOnce(start + NotificationMaintenance.ResendInterval);
+        Assert.AreEqual(2, resends);
+    }
+
+    [TestMethod]
+    public void UT_NTF_56_A_failing_resend_does_not_stop_the_other_steps()
+    {
+        var publisher = new IlpNotificationPublisher(new FakeIlp(), "Emt", Guid.NewGuid());
+        var sweeps = 0;
+        var maintenance = new NotificationMaintenance(publisher, () => sweeps++, () => throw new InvalidOperationException("boom"));
+
+        maintenance.RunOnce(new DateTime(2026, 12, 28, 8, 0, 0, DateTimeKind.Utc));
+
+        Assert.AreEqual(1, sweeps);
+    }
+}
+
+/// <summary>Counts the attempts to publish and forwards everything else.</summary>
+internal class CountingPublisher(INotificationPublisher inner, Action onPublish) : INotificationPublisher
+{
+    public bool TryPublish(ErrorRecord error, NotificationMessage message, string actorName, [NotNullWhen(true)] out string? notificationId)
+    {
+        onPublish();
+        return inner.TryPublish(error, message, actorName, out notificationId);
+    }
+
+    public bool TryArchive(string notificationId) => inner.TryArchive(notificationId);
+
+    public bool TryUpdateFields(string notificationId, NotificationFields fields) => inner.TryUpdateFields(notificationId, fields);
+
+    public bool TryGetRecipient(string notificationId, out Guid recipientUserId) => inner.TryGetRecipient(notificationId, out recipientUserId);
+}
+
+/// <summary>An observer that holds the send of a new error back until <see cref="RunPending"/>, like a queue that is busy with another job.</summary>
+internal class TestObserverGate : IErrorObserver
+{
+    private readonly NotificationObserver Inner;
+    private readonly List<(ErrorRecord Error, ErrorChangeType Type)> Pending = [];
+
+    public TestObserverGate(TestEnvironment env, FakeNotificationPublisher publisher)
+    {
+        Inner = new NotificationObserver(publisher, env.Errors, env.Permissions.HasPermission, () => env.Permissions.GetUsersWithPermission(Constants.Permissions.MANAGE_ERRORS), default, true, env.Errors.GetTicketStatus);
+    }
+
+    public void OnErrorChanged(ErrorRecord error, ErrorChangeType changeType) => Pending.Add((error, changeType));
+
+    public void RunPending()
+    {
+        foreach (var (error, type) in Pending.ToList())
+        {
+            Inner.OnErrorChanged(error, type);
+        }
+
+        Pending.Clear();
     }
 }

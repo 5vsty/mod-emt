@@ -4,6 +4,7 @@ using FSDEV.ILP.Intralogistikplattform.SystemState.States.CollectionStates;
 using FSDEV.ILP.Intralogistikplattform.SystemState.States.PrimitiveStates;
 using FSDEV.ILP.Intralogistikplattform.SystemState_Client.Helpers;
 using FSDEV.MOD.Emt.Emt.Domain;
+using System.Diagnostics.CodeAnalysis;
 using Constants = FSDEV.MOD.Emt.Emt.Constants;
 
 namespace FSDEV.MOD.Emt.Emt_Server.Tickets;
@@ -19,6 +20,13 @@ public sealed class IlpTicketSource : ITicketSource
     private const string ASSIGNEE_USER_ID = "AssigneeUserId";
     private const string ARCHIVED = "Archived";
     private const string SOURCE_REFERENCE_ID = "SourceReferenceId";
+    private const string RESOLUTION = "Resolution";
+    private const string HISTORY = "History";
+    private const string SEQUENCE = "Sequence";
+    private const string CHANGES = "Changes";
+    private const string FIELD_ID = "FieldId";
+    private const string NEW_VALUE = "NewValue";
+    private const string TRANSITION_REASON = "TransitionReason";
 
     private readonly IClientController Ilp;
 
@@ -74,8 +82,49 @@ public sealed class IlpTicketSource : ITicketSource
         Guid? assignee = Guid.TryParse(assigneeText, out var assigneeGuid) && assigneeGuid != Guid.Empty ? assigneeGuid : null;
         var archived = ticket.TryGetBool(ARCHIVED, out var archivedValue) && archivedValue;
 
-        reference = new TicketReference(errorId, new TicketSnapshot(ticketGuid, number, status, assignee, archived), ReadDescription(ticket));
+        // an older ticketing module does not write the resolution: a done ticket is then a completed one
+        var resolution = ticket.TryGetString(RESOLUTION, out var resolutionText, logErrors: false) ? resolutionText : string.Empty;
+        var reason = string.Equals(resolution, TicketResolutions.REJECTED, StringComparison.Ordinal) ? ReadLatestReason(ticket) : string.Empty;
+
+        reference = new TicketReference(errorId, new TicketSnapshot(ticketGuid, number, status, assignee, archived, resolution, reason), ReadDescription(ticket));
         return true;
+    }
+
+    /// <summary>The reason of the newest status change that has one, from the history of the ticket (History/&lt;id&gt;/Changes/&lt;id&gt;); empty when there is none.</summary>
+    internal static string ReadLatestReason(DictionaryState<StringState, IBaseState> ticket)
+    {
+        if (!TryGetDictionary(ticket, HISTORY, out var history))
+        {
+            return string.Empty;
+        }
+
+        var latest = long.MinValue;
+        var reason = string.Empty;
+        foreach (var entry in history.Values.OfType<DictionaryState<StringState, IBaseState>>())
+        {
+            if (!entry.TryGetLong(SEQUENCE, out var sequence) || sequence <= latest || !TryGetDictionary(entry, CHANGES, out var changes))
+            {
+                continue;
+            }
+
+            foreach (var change in changes.Values.OfType<DictionaryState<StringState, IBaseState>>())
+            {
+                if (change.TryGetString(FIELD_ID, out var fieldId, logErrors: false) && string.Equals(fieldId, TRANSITION_REASON, StringComparison.Ordinal)
+                    && change.TryGetString(NEW_VALUE, out var text, logErrors: false))
+                {
+                    latest = sequence;
+                    reason = text.Trim();
+                }
+            }
+        }
+
+        return reason;
+    }
+
+    private static bool TryGetDictionary(DictionaryState<StringState, IBaseState> parent, string key, [NotNullWhen(true)] out DictionaryState<StringState, IBaseState>? child)
+    {
+        child = parent.TryGetValue(new StringState(key), out var state) ? state as DictionaryState<StringState, IBaseState> : null;
+        return child is not null;
     }
 
     /// <summary>The text of the standard field "Description" of the ticket (Values/&lt;field id&gt;); empty when the ticket has none.</summary>

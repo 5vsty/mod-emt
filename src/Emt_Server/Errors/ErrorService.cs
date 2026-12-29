@@ -100,6 +100,8 @@ public class ErrorService : INotificationStateStore
         return false;
     }
 
+    public IReadOnlyList<Guid> GetActive() => Index.GetAll().Where(error => ErrorLifecycle.IsActive(error.Status)).Select(error => error.Id).ToList();
+
     public IReadOnlyList<Guid> GetEndedWithNotifications() =>
         Index.GetAll().Where(error => ErrorLifecycle.IsEnded(error.Status) && !string.IsNullOrWhiteSpace(error.NotificationId)).Select(error => error.Id).ToList();
 
@@ -509,8 +511,8 @@ public class ErrorService : INotificationStateStore
     }
 
     /// <summary>
-    /// The ticket of the error (ticketing module) was read: the error takes over the ticket (id and number) when it has none yet, and is resolved when the ticket is
-    /// done (<see cref="MergeTicket"/>). Nothing else of the ticket is copied: its status is read from the ticketing module when it is needed. No user does this, so there is no
+    /// The ticket of the error (ticketing module) was read: the error takes over the ticket (id and number) when it has none yet, is resolved when the ticket is
+    /// done, cancelled when the ticket is rejected, and active again when the ticket is opened again (<see cref="MergeTicket"/>). Nothing else of the ticket is copied: its status is read from the ticketing module when it is needed. No user does this, so there is no
     /// permission check; the change is written to the history with the actor "Ticketing". Returns false when the error is unknown, ended, or already as the ticket says.
     /// </summary>
     public bool ApplyTicket(Guid errorId, TicketSnapshot ticket)
@@ -560,16 +562,15 @@ public class ErrorService : INotificationStateStore
 
         // the status change comes last: the notification of a change follows the LAST event of the history
         error.AddEvent(ErrorEventTypes.TICKET_REMOVED, Guid.Empty, TICKETING_ACTOR_NAME, now, text: ticketNumber);
-        ResolveByTicket(error, now, ticketNumber);
+        ChangeStatusByTicket(error, ErrorStatus.Resolved, now, ticketNumber);
         return null;
     }
 
-    private static string? MergeTicket(ErrorRecord error, TicketSnapshot ticket, long now)
+    private string? MergeTicket(ErrorRecord error, TicketSnapshot ticket, long now)
     {
-        // an error that ended stays as it is, also when its ticket is opened again (Done → Open, AC-14)
         if (ErrorLifecycle.IsEnded(error.Status))
         {
-            return NOTHING_TO_DO;
+            return ReopenByTicket(error, ticket, now);
         }
 
         var changed = false;
@@ -585,19 +586,41 @@ public class ErrorService : INotificationStateStore
 
         if (string.Equals(ticket.Status, TicketStatuses.DONE, StringComparison.Ordinal))
         {
-            ResolveByTicket(error, now, ticket.TicketNumber);
+            if (string.Equals(ticket.Resolution, TicketResolutions.REJECTED, StringComparison.Ordinal))
+            {
+                ChangeStatusByTicket(error, ErrorStatus.Cancelled, now, ticket.Reason.Length == 0 ? ticket.TicketNumber : $"{ticket.TicketNumber}: {ticket.Reason}");
+            }
+            else
+            {
+                ChangeStatusByTicket(error, ErrorStatus.Resolved, now, ticket.TicketNumber);
+            }
+
             changed = true;
         }
 
         return changed ? null : NOTHING_TO_DO;
     }
 
-    /// <summary>The ticket resolves the error (it is done, or it is gone): the actor is the ticketing module.</summary>
-    private static void ResolveByTicket(ErrorRecord error, long now, string ticketNumber)
+    /// <summary>
+    /// FEATURE-2026-010 Q-06: the ticket that ended the error is worked on again, so the error is active again, unless it was reported again meanwhile. An error that a person ended stays ended.
+    /// </summary>
+    private string? ReopenByTicket(ErrorRecord error, TicketSnapshot ticket, long now)
     {
-        error.AddEvent(ErrorEventTypes.STATUS_CHANGED, Guid.Empty, TICKETING_ACTOR_NAME, now, "Ticket", error.Status.ToWire(), ErrorStatus.Resolved.ToWire(), ticketNumber);
-        error.Status = ErrorStatus.Resolved;
-        error.FinalizedAt = now;
+        if (error.TicketGuid != ticket.TicketGuid || ticket.Status is not (TicketStatuses.OPEN or TicketStatuses.IN_PROGRESS) || !error.WasEndedByTicket() || Index.WasReportedAgain(error))
+        {
+            return NOTHING_TO_DO;
+        }
+
+        ChangeStatusByTicket(error, ErrorStatus.New, now, ticket.TicketNumber);
+        return null;
+    }
+
+    /// <summary>The ticket ends the error (it is done, rejected or gone) or makes it active again: the actor is the ticketing module.</summary>
+    private static void ChangeStatusByTicket(ErrorRecord error, ErrorStatus status, long now, string text)
+    {
+        error.AddEvent(ErrorEventTypes.STATUS_CHANGED, Guid.Empty, TICKETING_ACTOR_NAME, now, ErrorEvent.TICKET_ACTION, error.Status.ToWire(), status.ToWire(), text);
+        error.Status = status;
+        error.FinalizedAt = ErrorLifecycle.IsEnded(status) ? now : 0;
     }
 
     /// <summary>The text of an action is optional; it is limited in length.</summary>

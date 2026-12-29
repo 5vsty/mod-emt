@@ -151,20 +151,100 @@ public class TicketSyncTests
     }
 
     [TestMethod]
-    public void UT_TKT_06_A_ticket_that_is_opened_again_after_it_was_done_leaves_the_resolved_error_resolved()
+    [DataRow(TicketStatuses.OPEN)]
+    [DataRow(TicketStatuses.IN_PROGRESS)]
+    public void UT_TKT_06_A_ticket_that_is_opened_again_makes_the_error_active_again(string ticketStatus)
     {
         var env = new TestEnvironment();
         var error = env.Submit();
         _ = env.Errors.ApplyTicket(error.Id, Ticket(TicketStatuses.DONE));
         Assert.IsTrue(env.Index.TryGet(error.Id, out var resolved));
 
-        Assert.IsFalse(env.Errors.ApplyTicket(error.Id, Ticket(TicketStatuses.OPEN)), "AC-14: Done -> Open");
-        Assert.IsFalse(env.Errors.ApplyTicket(error.Id, Ticket(TicketStatuses.IN_PROGRESS)));
+        Assert.IsTrue(env.Errors.ApplyTicket(error.Id, Ticket(ticketStatus)));
+        Assert.IsFalse(env.Errors.ApplyTicket(error.Id, Ticket(ticketStatus)), "only once");
 
         Assert.IsTrue(env.Index.TryGet(error.Id, out var stored));
+        Assert.AreEqual(ErrorStatus.New, stored.Status);
+        Assert.AreEqual(0, stored.FinalizedAt);
+        Assert.AreEqual(resolved.Version + 1, stored.Version);
+        Assert.AreEqual(TicketGuid, stored.TicketGuid);
+        Assert.AreEqual("RESOLVED", stored.Events.Last().FromValue);
+        Assert.AreEqual("NEW", stored.Events.Last().ToValue);
+
+        Assert.IsTrue(env.Errors.ApplyTicket(error.Id, Ticket(TicketStatuses.DONE)), "done again");
+        Assert.IsTrue(env.Index.TryGet(error.Id, out var again));
+        Assert.AreEqual(ErrorStatus.Resolved, again.Status);
+    }
+
+    [TestMethod]
+    public void UT_TKT_06_The_error_stays_ended_when_it_was_reported_again_also_after_the_new_one_ended()
+    {
+        var env = new TestEnvironment();
+        var error = env.Submit();
+        _ = env.Errors.ApplyTicket(error.Id, Ticket(TicketStatuses.DONE));
+        var newer = env.Submit();
+
+        Assert.IsFalse(env.Errors.ApplyTicket(error.Id, Ticket(TicketStatuses.IN_PROGRESS)));
+
+        _ = env.Errors.Resolve(TestEnvironment.Ben, newer.Id, newer.Version, null);
+        Assert.IsFalse(env.Errors.ApplyTicket(error.Id, Ticket(TicketStatuses.IN_PROGRESS)));
+        Assert.IsTrue(env.Index.TryGet(error.Id, out var stored));
         Assert.AreEqual(ErrorStatus.Resolved, stored.Status);
-        Assert.AreEqual(resolved.Version, stored.Version);
-        Assert.AreEqual(ButtonStates.NONE, ErrorLifecycle.GetButtonState(stored.Status, stored.TicketGuid is not null, TicketStatuses.OPEN), "the operator button stays normal");
+    }
+
+    [TestMethod]
+    public void UT_TKT_06_Another_ticket_does_not_open_an_ended_error()
+    {
+        var env = new TestEnvironment();
+        var error = env.Submit();
+        _ = env.Errors.ApplyTicket(error.Id, Ticket(TicketStatuses.DONE));
+
+        Assert.IsFalse(env.Errors.ApplyTicket(error.Id, Ticket(TicketStatuses.OPEN, guid: Guid.NewGuid())));
+    }
+
+    [TestMethod]
+    public void UT_TKT_16_A_rejected_ticket_cancels_the_error_with_its_reason()
+    {
+        var env = new TestEnvironment();
+        var error = env.Submit();
+
+        Assert.IsTrue(env.Errors.ApplyTicket(error.Id, Ticket(TicketStatuses.DONE) with { Resolution = TicketResolutions.REJECTED, Reason = "Kein Fehler" }));
+
+        Assert.IsTrue(env.Index.TryGet(error.Id, out var stored));
+        Assert.AreEqual(ErrorStatus.Cancelled, stored.Status);
+        Assert.IsTrue(stored.FinalizedAt > 0);
+        Assert.AreEqual("TI00000001: Kein Fehler", stored.GetLatestNote());
+
+        Assert.IsTrue(env.Errors.ApplyTicket(error.Id, Ticket(TicketStatuses.IN_PROGRESS)), "opened again");
+        Assert.IsTrue(env.Index.TryGet(error.Id, out var reopened));
+        Assert.AreEqual(ErrorStatus.New, reopened.Status);
+    }
+
+    [TestMethod]
+    public void UT_TKT_17_The_reason_is_the_one_of_the_newest_status_change_that_has_one()
+    {
+        var ticket = Dictionary("T", ("History", Dictionary("T/History",
+            ("a", HistoryEntry("a", 2, "TransitionReason", "Teil fehlt")),
+            ("b", HistoryEntry("b", 4, "TransitionReason", " Kein Fehler ")),
+            ("c", HistoryEntry("c", 5, "Status", "Done")))));
+
+        Assert.AreEqual("Kein Fehler", IlpTicketSource.ReadLatestReason(ticket));
+        Assert.AreEqual(string.Empty, IlpTicketSource.ReadLatestReason(Dictionary("T")), "a ticket of an older ticketing module");
+    }
+
+    private static DictionaryState<StringState, IBaseState> HistoryEntry(string id, long sequence, string fieldId, string value) =>
+        Dictionary($"T/History/{id}", ("Sequence", new LongState(sequence)), ("Changes", Dictionary($"T/History/{id}/Changes",
+            ("x", Dictionary($"T/History/{id}/Changes/x", ("FieldId", new StringState(fieldId)), ("NewValue", new StringState(value)))))));
+
+    private static DictionaryState<StringState, IBaseState> Dictionary(string path, params (string Key, IBaseState Value)[] entries)
+    {
+        var state = new DictionaryState<StringState, IBaseState>(path);
+        foreach (var (key, value) in entries)
+        {
+            state.Add(new StringState(key), value);
+        }
+
+        return state;
     }
 
     [TestMethod]
@@ -491,6 +571,57 @@ public class TicketSyncTests
         Assert.AreEqual(errorId, first.ErrorId);
         Assert.AreEqual("Motor replaced\nTested", first.Description, "trimmed, the line breaks kept");
         Assert.AreEqual(string.Empty, tickets.Single(t => t.Ticket.TicketGuid != TicketGuid).Description, "a ticket without values");
+    }
+
+    /// <summary>FEATURE-2026-010 E-01: a ticket exactly as TicketStateMapper 4.0.0 of the ticketing module writes it (all fields, absolute nested keys, status as the enum name) links to its error.</summary>
+    [TestMethod]
+    public void UT_TKT_19_A_ticket_in_the_format_of_the_ticketing_module_4_0_0_is_read_with_its_error_status_and_description()
+    {
+        const string number = "TI00000007";
+        var errorId = Guid.NewGuid();
+        var assignee = Guid.NewGuid();
+        var path = $"{Constants.Ilp.Paths.TICKETS}/{number}";
+        var values = new DictionaryState<StringState, IBaseState>($"{path}/Values")
+        {
+            [new StringState(Constants.Ilp.TicketFields.DESCRIPTION_FIELD_ID)] = new StringState("Belt torn"),
+            [new StringState("39716025-69b6-4619-a51f-255e02ef97c6")] = new StringState("Hall 1"),
+        };
+        var history = new DictionaryState<StringState, IBaseState>($"{path}/History");
+        var ticket = new DictionaryState<StringState, IBaseState>(path)
+        {
+            [new StringState("TicketGuid")] = new StringState(TicketGuid.ToString()),
+            [new StringState("TicketId")] = new StringState(number),
+            [new StringState("Revision")] = new LongState(3),
+            [new StringState("TypeId")] = new StringState(Guid.NewGuid().ToString()),
+            [new StringState("Status")] = new StringState("InProgress"),
+            [new StringState("AssigneeUserId")] = new StringState(assignee.ToString()),
+            [new StringState("Archived")] = new BoolState(false),
+            [new StringState("Source")] = new StringState("Module"),
+            [new StringState("SourceReferenceId")] = new StringState(errorId.ToString()),
+            [new StringState("CreatedByUserId")] = new StringState(Guid.NewGuid().ToString()),
+            [new StringState("CreatedAtUtc")] = new LongState(1_766_000_000_000),
+            [new StringState("AcceptedAtUtc")] = new LongState(1_766_000_100_000),
+            [new StringState("WorkStartedAtUtc")] = new LongState(1_766_000_200_000),
+            [new StringState("CompletedAtUtc")] = new LongState(0),
+            [new StringState("ArchivedAtUtc")] = new LongState(0),
+            [new StringState("ArchivedByUserId")] = new StringState(string.Empty),
+            [new StringState("Values")] = values,
+            [new StringState("History")] = history,
+        };
+        var ilp = new FakeIlp();
+        ilp.Put(new DictionaryState<StringState, IBaseState>(Constants.Ilp.Paths.TICKETS) { [new StringState(number)] = ticket });
+
+        Assert.IsTrue(new IlpTicketSource(ilp).TryReadTickets(out var tickets, out var present));
+
+        var reference = tickets.Single();
+        Assert.AreEqual(errorId, reference.ErrorId);
+        Assert.AreEqual(TicketGuid, reference.Ticket.TicketGuid);
+        Assert.AreEqual(number, reference.Ticket.TicketNumber);
+        Assert.AreEqual(TicketStatuses.IN_PROGRESS, reference.Ticket.Status);
+        Assert.AreEqual(assignee, reference.Ticket.AssigneeUserId);
+        Assert.IsFalse(reference.Ticket.Archived);
+        Assert.AreEqual("Belt torn", reference.Description);
+        CollectionAssert.AreEquivalent(new[] { TicketGuid }, present.ToArray());
     }
 
     private static DictionaryState<StringState, IBaseState> IlpTicket(string number, Guid ticketGuid, Guid errorId, DictionaryState<StringState, IBaseState>? values)

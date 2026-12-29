@@ -345,17 +345,16 @@ public class TicketGoneTests
         Assert.AreEqual(0, watcher.Sync());
         Assert.AreEqual(0, watcher.Sync());
 
-        // AC-14: Done -> Open -> InProgress -> Done: the error stays as it is, nothing is written
-        foreach (var status in new[] { TicketStatuses.OPEN, TicketStatuses.IN_PROGRESS, TicketStatuses.DONE })
+        // Q-06 (was AC-14): Done -> Open makes the error active again, InProgress writes nothing, Done resolves it again
+        foreach (var (status, changes) in new[] { (TicketStatuses.OPEN, 1), (TicketStatuses.IN_PROGRESS, 0), (TicketStatuses.DONE, 1) })
         {
             source.Tickets[0] = new TicketReference(error.Id, Ticket(status, TestEnvironment.Ben));
-            Assert.AreEqual(0, watcher.Sync(), status);
+            Assert.AreEqual(changes, watcher.Sync(), status);
         }
 
         Assert.IsTrue(env.Index.TryGet(error.Id, out var after));
         Assert.AreEqual(ErrorStatus.Resolved, after.Status);
-        Assert.AreEqual(resolved.Version, after.Version);
-        Assert.AreEqual(resolved.Events.Count, after.Events.Count);
+        Assert.AreEqual(resolved.Version + 2, after.Version);
     }
 
     [TestMethod]
