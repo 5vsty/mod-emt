@@ -103,6 +103,7 @@ public sealed class ChatMessageHandler
             ["LastMessage"] = entry.Conversation is null ? JValue.CreateNull() : entry.Conversation.Messages[^1].ToJson(),
             ["Unread"] = entry.Unread,
         }));
+        response["UserId"] = userId.ToString();
         response[Fields.HAS_MORE] = result.Value.HasMore;
         response[Fields.TOTAL_UNREAD] = result.Value.TotalUnread;
         return response;

@@ -87,13 +87,25 @@ public class QuickMessageTests
     }
 
     [TestMethod]
+    public void A_stored_sentence_above_the_limit_stays_until_it_is_changed()
+    {
+        var first = Item(new string('x', 200));
+        var second = Item(new string('y', 200));
+        Assert.IsTrue(new IlpChatStore(Ilp, "Emt/Chat").TrySaveQuickMessages(new QuickMessageList([first, second], 1)));
+        Service = Start();
+
+        Assert.IsFalse(Service.Save(Agent, [first with { Text = new string('z', 51) }, second], 1).Successful);
+        Assert.IsTrue(Service.Save(Agent, [first with { Text = new string('z', 50) }, second], 1).Successful);
+    }
+
+    [TestMethod]
     public void The_rules_name_the_broken_sentence()
     {
         string[] Keys(params QuickMessage[] items) => Service.Save(Agent, items, 0).ValidationErrors.Select(error => $"{error.Field}:{error.MessageKey}").ToArray();
         const string DUPLICATE = ChatConstants.ValidationKeys.DUPLICATE;
 
         CollectionAssert.AreEqual(new[] { $"Items[1].Text:{ValidationKeys.REQUIRED}" }, Keys(Item("a"), Item(" ")));
-        CollectionAssert.AreEqual(new[] { $"Items[0].Text:{ValidationKeys.TOO_LONG}" }, Keys(Item(new string('x', 201))));
+        CollectionAssert.AreEqual(new[] { $"Items[0].Text:{ValidationKeys.TOO_LONG}" }, Keys(Item(new string('x', 51))));
         CollectionAssert.AreEqual(new[] { $"Items[1].Text:{DUPLICATE}" }, Keys(Item("Help"), Item("help ")));
         CollectionAssert.AreEqual(new[] { $"Items:{ChatConstants.ValidationKeys.TOO_MANY}" }, Keys(Enumerable.Range(0, 41).Select(i => Item($"m{i}")).ToArray()));
     }

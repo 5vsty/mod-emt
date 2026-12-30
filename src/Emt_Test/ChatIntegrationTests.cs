@@ -85,6 +85,8 @@ public class ChatIntegrationTests
         Assert.AreEqual(error.Id.ToString(), entry["Topic"]!["TopicId"]!.Value<string>());
         Assert.AreEqual("Owner", entry["Side"]!.Value<string>());
         Assert.AreEqual(JTokenType.Null, entry["LastMessage"]!.Type);
+        Assert.AreEqual(error.ReportedAt, entry["Topic"]!["CreatedAt"]!.Value<long>(), "the list shows it as long as nobody has written");
+        Assert.AreEqual(Env.Anna.ToString(), list["UserId"]!.Value<string>(), "the list marks the own messages with it");
         Assert.AreEqual(0, Ask(Env.Ben, Requests.GET_CONVERSATIONS)["Conversations"]!.Count());
 
         _ = Send(Env.Ben, error.Id);

@@ -12,7 +12,8 @@ public static class ChatValidator
 
     /// <summary>The field of an error is "Items[index].Text", so the page can show it at the right sentence.</summary>
     /// <param name="items">With normalized texts.</param>
-    public static List<ValidationError> ValidateQuickMessages(IReadOnlyList<QuickMessage> items)
+    /// <param name="stored">The list so far. A sentence from the time of a higher length limit may stay as it is, otherwise it would block every change of the list.</param>
+    public static List<ValidationError> ValidateQuickMessages(IReadOnlyList<QuickMessage> items, IReadOnlyList<QuickMessage> stored)
     {
         var errors = new List<ValidationError>();
         if (items.Count > ChatConstants.Limits.MAX_QUICK_MESSAGES)
@@ -30,7 +31,8 @@ public static class ChatValidator
         {
             var item = items[i];
             var field = $"{ChatConstants.Fields.ITEMS}[{i}].{ChatConstants.Fields.TEXT}";
-            var textErrors = ErrorReportValidator.ValidateText(item.Text, true, ChatConstants.Limits.MAX_QUICK_MESSAGE_LENGTH, field);
+            var maxLength = stored.Contains(item) ? int.MaxValue : ChatConstants.Limits.MAX_QUICK_MESSAGE_LENGTH;
+            var textErrors = ErrorReportValidator.ValidateText(item.Text, true, maxLength, field);
             errors.AddRange(textErrors);
 
             if (!texts.Add(item.Text) && textErrors.Count == 0)

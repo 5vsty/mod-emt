@@ -48,7 +48,7 @@ public sealed class QuickMessageService
         }
 
         var normalized = items.Select(item => item with { Text = ChatValidator.Normalize(item.Text) }).ToList();
-        var errors = ChatValidator.ValidateQuickMessages(normalized);
+        var errors = ChatValidator.ValidateQuickMessages(normalized, Current.Items);
         if (errors.Count > 0)
         {
             return OperationResult<QuickMessageList>.Invalid(errors);

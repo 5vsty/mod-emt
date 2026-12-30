@@ -85,7 +85,7 @@ public static class ChatConstants
         public const int MESSAGES_PER_STATE = 50;
         public const int MESSAGE_PAGE_SIZE = 50;
         public const int CONVERSATION_PAGE_SIZE = 50;
-        public const int MAX_QUICK_MESSAGE_LENGTH = 200;
+        public const int MAX_QUICK_MESSAGE_LENGTH = 50;
         public const int MAX_QUICK_MESSAGES = 40;
     }
 }
