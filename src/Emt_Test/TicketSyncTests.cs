@@ -550,6 +550,36 @@ public class TicketSyncTests
     }
 
     [TestMethod]
+    public void UT_TKT_20_The_detail_carries_the_name_of_the_ticket_assignee_for_the_reporter()
+    {
+        var env = new TestEnvironment();
+        var error = env.Submit(TestEnvironment.Anna);
+        var source = new FakeTicketSource();
+        source.Tickets.Add(new TicketReference(error.Id, Ticket(TicketStatuses.OPEN, TestEnvironment.Ben)));
+        var watcher = new TicketWatcher(source, env.Errors.ApplyTicket, CancellationToken.None);
+        env.Errors.TicketAssigneeOf = watcher.GetAssignee;
+        Assert.IsTrue(env.Permissions.TryGetDisplayName(TestEnvironment.Ben, out var ben));
+
+        Assert.AreEqual(string.Empty, AssigneeName(), "no ticket yet");
+
+        _ = watcher.Sync();
+        Assert.AreEqual(ben, AssigneeName(), "the reporter reads who handles the ticket");
+
+        source.Tickets[0] = new TicketReference(error.Id, Ticket(TicketStatuses.OPEN));
+        _ = watcher.Sync();
+        Assert.AreEqual(string.Empty, AssigneeName(), "nobody is assigned any more");
+
+        source.Tickets[0] = new TicketReference(error.Id, Ticket(TicketStatuses.OPEN, Guid.NewGuid()));
+        _ = watcher.Sync();
+        Assert.AreEqual(string.Empty, AssigneeName(), "a user without a name is never shown as an id");
+
+        env.Errors.TicketAssigneeOf = null;
+        Assert.AreEqual(string.Empty, AssigneeName(), "no ticketing");
+
+        string AssigneeName() => env.Errors.GetDetail(TestEnvironment.Anna, error.Id).Value!.TicketAssigneeName;
+    }
+
+    [TestMethod]
     public void UT_TKT_18_The_ilp_source_reads_the_standard_description_field_of_the_ticket()
     {
         var errorId = Guid.NewGuid();

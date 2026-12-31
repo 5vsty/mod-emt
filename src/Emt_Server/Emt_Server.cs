@@ -252,6 +252,7 @@ public class EmtServer
                 ticketChanged: errors.RefreshTicket);
             errors.TicketStatusOf = ticketWatcher.GetStatus;
             errors.TicketDescriptionOf = ticketWatcher.GetDescription;
+            errors.TicketAssigneeOf = ticketWatcher.GetAssignee;
             push.TicketStatusOf = ticketWatcher.GetStatus;
             ticketWatcher.Start(ilp);
             Logging.Log(LogLevel.Info, $"{LOG_PREFIX} The errors follow the tickets of the ticketing module");

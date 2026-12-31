@@ -200,6 +200,8 @@ internal partial class MessageHandler
         reply["CodeDescription"] = result.Value.CodeDescription;
         // FEATURE-2026-007 feedback 2026-12-16: what the handling side wrote into the field "Description" of the ticket, for the reporter
         reply["TicketDescription"] = result.Value.TicketDescription;
+        // feedback 2026-12-31: who handles the ticket, for the reporter
+        reply["TicketAssigneeName"] = result.Value.TicketAssigneeName;
 
         // all errors stay on ILP, there is no archive (Gate 2 condition D-11); the field is part of the contract
         reply["Archived"] = false;

@@ -173,6 +173,9 @@ public sealed class TicketWatcher
     /// <summary>The text of the field "Description" of the ticket at the last successful read; empty under the same conditions as <see cref="GetStatus"/>.</summary>
     public string GetDescription(Guid ticketGuid) => Descriptions.TryGetValue(ticketGuid, out var description) ? description : string.Empty;
 
+    /// <summary>The user the ticket is assigned to at the last successful read; null when nobody is, or under the same conditions as <see cref="GetStatus"/>.</summary>
+    public Guid? GetAssignee(Guid ticketGuid) => Snapshot.TryGetValue(ticketGuid, out var ticket) ? ticket.AssigneeUserId : null;
+
     private static List<Guid> GetChanged(IReadOnlyDictionary<Guid, TicketSnapshot> previous, IReadOnlyDictionary<Guid, TicketSnapshot> current)
     {
         var changed = new List<Guid>();

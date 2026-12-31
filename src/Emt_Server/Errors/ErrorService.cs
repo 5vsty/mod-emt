@@ -21,7 +21,7 @@ public record AcknowledgeAllResult(int Closed, int KeptWithTicket);
 
 /// <param name="CodeDescription">the description of the error code as it is now in the catalog (it explains the problem; a change in the catalog shows on every error of the code).</param>
 /// <param name="TicketStatus">the status of the ticket of the error as the ticketing module has it now; empty without a ticket or when it is not known.</param>
-public record ErrorDetailResult(ErrorRecord Error, List<ErrorAction> AllowedActions, string CodeDescription = "", string TicketStatus = "", string TicketDescription = "");
+public record ErrorDetailResult(ErrorRecord Error, List<ErrorAction> AllowedActions, string CodeDescription = "", string TicketStatus = "", string TicketDescription = "", string TicketAssigneeName = "");
 
 /// <param name="NoActiveCodes">true = there is no code but the "other" code (FEATURE-2026-007: that one is always offered).</param>
 /// <param name="WorkstationScoped">true = the codes are the codes of the user's workstation (FEATURE-2026-003, FR-08).</param>
@@ -64,6 +64,9 @@ public class ErrorService : INotificationStateStore
 
     /// <summary>Ticket id → text of the field "Description" of the ticket (<see cref="Tickets.TicketWatcher.GetDescription"/>); null = no ticketing, the text is always empty.</summary>
     public Func<Guid, string>? TicketDescriptionOf { get; set; }
+
+    /// <summary>Ticket id → user the ticket is assigned to (<see cref="Tickets.TicketWatcher.GetAssignee"/>); null = no ticketing, there is never an assignee.</summary>
+    public Func<Guid, Guid?>? TicketAssigneeOf { get; set; }
 
     /// <param name="locationEnabled">false = the facility structure is never read and a report needs no location (config Location.Enabled).</param>
     public ErrorService(IErrorStore store, ErrorIndex index, IErrorNumberSource sequence, CatalogStore catalog, LocationProvider locations, EmtPermissionService permissions, IClock clock, bool locationEnabled = true)
@@ -379,8 +382,12 @@ public class ErrorService : INotificationStateStore
         var allowed = ErrorLifecycle.GetAllowedActions(error.Status, isManager, isReporter && isReportPermitted, error.TicketGuid is not null);
         var codeDescription = Catalog.TryGet(error.ErrorCodeId, out var code) ? code.Description : string.Empty;
         var ticketDescription = error.TicketGuid is Guid ticketGuid && TicketDescriptionOf is not null ? TicketDescriptionOf(ticketGuid) : string.Empty;
-        return OperationResult<ErrorDetailResult>.Ok(new ErrorDetailResult(error, allowed, codeDescription, GetTicketStatus(error), ticketDescription));
+        return OperationResult<ErrorDetailResult>.Ok(new ErrorDetailResult(error, allowed, codeDescription, GetTicketStatus(error), ticketDescription, GetTicketAssigneeName(error)));
     }
+
+    /// <summary>The name of the user the ticket of the error is assigned to; empty without ticket or assignee and for a user without a name (never an id: the reporter reads it).</summary>
+    private string GetTicketAssigneeName(ErrorRecord error) =>
+        error.TicketGuid is Guid ticketGuid && TicketAssigneeOf?.Invoke(ticketGuid) is Guid assignee && Permissions.TryGetDisplayName(assignee, out var name) ? name : string.Empty;
 
     /// <summary>
     /// Cancels the report of the reporter (FEATURE-2026-007, FR-B8): only the reporter of the error may do it, only while the error is active and has no ticket
